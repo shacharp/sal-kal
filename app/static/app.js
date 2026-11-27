@@ -1195,6 +1195,7 @@ function renderWayPlan() {
   const on = document.body.dataset.view === 'basket' && onWay() && !delivery() && S.cart.items.length > 0 && !!S.result && n > 0;
   el.hidden = !on;
   if (!on) { el.innerHTML = ''; return; }
+  if (S.result.way?.personal_split_unavailable) { el.innerHTML = '<p class="wp-none">פיצול סל אינו מחושב כאשר הוגדרו הטבות על סכום הסל. השוואת סניפים בודדים זמינה להלן.</p>'; return; }
   const ps = plans(), p = curPlan();
   const head = `<div class="wp-head"><h2 id="wp-title">${t('Stops on your way')}</h2>
     <p class="wp-route">${bdi(placeLabel(placeById(S.prefs.from)))} ${wayArrow()} ${bdi(placeLabel(placeById(S.prefs.to)))}</p></div>`;
@@ -1702,6 +1703,10 @@ async function fillDrive(root = $('#results')) {
 // What a chain costs in store, online, delivered — shared by the hero and the rows.
 function facts(c, skipHeadline) {
   const o = c.online, s = c.in_store, out = [], n = nCompared();
+  const pv = delivery() ? o : s;
+  if (pv?.personal_discount) out.push(['הטבת אשראי אישית (לפי הגדרתך)', money(pv.personal_discount)]);
+  if (pv?.possible_extra_saving) out.push(['חיסכון נוסף אפשרי — כפל לא אומת', money(pv.possible_extra_saving), true]);
+  if (pv?.possible_product_saving) out.push(['כפל מוצר אפשרי בלבד (לא מצטבר עם הטבת סל)', money(pv.possible_product_saving), true]);
   const of = v => v.complete || !n ? '' : ` · ${t('{a} of {n}', { a: v.covered, n })}`;  // a total over only some products says so
   if (s && !(skipHeadline && !delivery())) out.push([t('In store'), money(s.total) + of(s)]);
   if (!o) { out.push(['', t('No online shop in the price files'), true]); return out; }
@@ -1735,7 +1740,7 @@ function lineRow(l) {
       <td class="l-cost">${money(l.full ?? l.price * qty)}</td></tr>`;
   const shelf = shelfLine(l);
   const chips = (l.promo ? ` <span class="chip promo" dir="auto">${esc(l.promo.description || t('Promotion'))}</span>`
-      + (l.promo.club ? ` <span class="chip">${t('Club')}</span>` : '') : '')
+      + (l.promo.club ? ` <span class="chip">${t('Club')}</span>` : '') + (l.promo.credit ? ' <span class="chip">אשראי</span>' : '') : '')
     + (l.deals_more?.length ? ' ' + dealsMore(l) : '') + (l.deals_not_counted?.length ? ' ' + notCounted(l) : '');
   return `<tr><td class="l-name">${name}<small>${fmtQty(l.qty, kg)} × ${money(l.price)}${chips}</small>${shelf ? `<small class="shelf">${shelf}</small>` : ''}</td>
     <td class="l-cost${l.promo ? ' promo' : ''}">${l.promo ? `<s>${money(l.full)}</s>` : ''}${money(l.cost)}</td></tr>`;
@@ -1756,6 +1761,14 @@ function linesTable(ls) {
   const counted = ls.filter(l => l.status !== 'not_compared'), nc = ls.filter(l => l.status === 'not_compared');
   return (counted.length ? `<table class="lines"><tbody>${counted.map(lineRow).join('')}</tbody></table>` : '')
     + (nc.length ? `<div class="nc"><p class="nc-h">${t('Not compared')}</p><table class="lines"><tbody>${nc.map(ncRow).join('')}</tbody></table></div>` : '');
+}
+
+function personalCandidates(v) {
+  const candidates = (v.lines || []).flatMap(l => (l.stack_candidates || []).map(p => ({...p,key:l.key})));
+  const pairs=candidates.length?`<details class="note"><summary>כפל מבצע אפשרי — לא נכלל בדירוג</summary>${candidates.map(p => `<p>${esc(p.key)}: ${esc(p.base)} (${esc(p.base_id)}) + ${esc(p.overlay)} (${esc(p.overlay_id)}) → ${money(p.cost)}. יש לאמת את התנאים לפני אישור.</p>`).join('')}</details>`:'';
+  const offers=v.public_credit_benefits||[];
+  const publicOffers=offers.length?`<details class="note" open><summary>הטבות אשראי ציבוריות — מידע נוסף, לא נכלל בדירוג</summary>${offers.map(b=>`<p><a href="${esc(b.source)}" target="_blank" rel="noopener noreferrer">${esc(b.label)}</a>${b.value!=null?' — '+esc(b.value)+'%':''}. ${esc(b.reason)}${b.possible_saving!=null?' אומדן מותנה לפי שמות '+esc(b.candidate_count)+' מוצרים: '+money(b.possible_saving)+' (לא זכאות מאומתת, לא מצטבר עם הנחות אחרות).':''} נבדק: ${esc(new Date(b.checked*1000).toLocaleDateString('he-IL'))}.</p>`).join('')}</details>`:'';
+  return pairs+publicOffers;
 }
 
 function winner(c) {
@@ -1787,7 +1800,7 @@ function winner(c) {
     </div>
     <div class="winner-detail">
       <div class="detail-head"><h3>${delivery() ? t('Online prices') : t('In-store prices')}</h3><span class="branches">${branches}</span></div>
-      ${linesTable(v.lines)}${others}
+      ${linesTable(v.lines)}${personalCandidates(v)}${others}
     </div>
   </article>`;
 }
@@ -1814,7 +1827,7 @@ function row(c, hero) {
       <span class="row-delta">${d == null ? '' : d < 0.005 ? t('same') : '+' + money(d)}</span>
       ${SVG.chev}
     </summary>
-    <div class="row-body"><div class="row-alt">${alt}</div>${linesTable(v.lines)}</div>
+    <div class="row-body"><div class="row-alt">${alt}</div>${linesTable(v.lines)}${personalCandidates(v)}</div>
   </details>`;
 }
 
@@ -2120,6 +2133,8 @@ function renderSbs() {
 function applyPrefsUI() {
   $$('[data-mode]').forEach(b => b.setAttribute('aria-checked', b.dataset.mode === S.prefs.mode));
   $('#club').checked = !!S.prefs.club;
+  $('#legacy-club').hidden = S.prefs.personal != null;
+  $('#legacy-club').style.display = S.prefs.personal != null ? 'none' : '';
   derive();
   const h = S.prefs.home, way = onWay(), btn = $('#near-btn'), at = placeLabel(placeById(S.prefs.at));
   const trip = way ? `${bdi(placeLabel(placeById(S.prefs.from)))} ${wayArrow()} ${bdi(placeLabel(placeById(S.prefs.to)))}` : '';

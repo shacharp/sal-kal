@@ -2060,3 +2060,13 @@ input[type="checkbox"]:not([switch]):disabled { opacity: .45; cursor: not-allowe
   .pw-in svg { display: block; }
   .pw-t { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 }
+
+/* Personal benefits, kept separate from the original settings and basket layout. */
+#personal-settings #personal-rows { display: grid; gap: .5rem; margin: .6rem 0; }
+#personal-settings .personal-chain { border: 1px solid currentColor; border-radius: .6rem; padding: .65rem; }
+#personal-settings .personal-chain summary { cursor: pointer; font-weight: 600; }
+#personal-settings .personal-rule { display: grid; gap: .45rem; padding: .7rem 0; }
+#personal-settings .personal-rule label { display: flex; gap: .4rem; flex-wrap: wrap; align-items: center; }
+#personal-settings .personal-rule input:not([type=checkbox]), #personal-settings select, #personal-settings textarea { max-width: 100%; font: inherit; }
+#personal-settings [data-candidate-output] { white-space: pre-wrap; overflow-wrap: anywhere; }
+#personal-error { color: #bd4545; }

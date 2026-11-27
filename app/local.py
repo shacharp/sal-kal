@@ -245,6 +245,9 @@ class Pipeline:
         elif ph == "prices":
             self.update(first=True)
         elif ph == "ready":
+            # Public credit sources refresh independently of the six-hour price cycle.
+            from . import credit_sources
+            credit_sources.refresh_due()
             due = time.time() - cfg["last_run"] > EVERY_H * 3600
             covered = {tuple(x) for x in cfg["covered"]}
             if due or set(wanted_stores()) - covered:

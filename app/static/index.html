@@ -119,11 +119,12 @@
       <button role="radio" data-mode="store" aria-checked="true" type="button" data-i18n="In store">In store</button>
       <button role="radio" data-mode="delivery" aria-checked="false" type="button" data-i18n="Delivered home">Delivered home</button>
     </div>
-    <label class="switch">
+    <label class="switch" id="legacy-club" hidden>
       <input type="checkbox" id="club" switch>
       <span class="track" aria-hidden="true"></span>
       <span data-i18n="Club prices">Club prices</span>
     </label>
+    <button class="ghost small" id="open-personal" type="button">הטבות אישיות</button>
     <button class="ghost small" id="open-settings" type="button" data-i18n="Delivery fees">Delivery fees</button>
   </div>
   <div class="map-slot" id="co-map"></div>
@@ -247,6 +248,23 @@
   </form>
 </dialog>
 
+<dialog id="personal-settings" class="sheet wide">
+  <div class="sheet-inner" dir="rtl">
+    <header class="sheet-head"><h2>מועדונים והטבות אישיות</h2><button class="ghost" type="button" id="personal-close">סגור</button></header>
+    <p class="sheet-note">סמן חברות וכרטיסי אשראי לפי רשת. ללא סימון אין זכאות. אין להזין מספר כרטיס. מבצעי אשראי מהמאגר נספרים כאשר שם הכרטיס מפורש ומזוהה או כאשר מזהה המועדון אומת, ובכפוף לתנאי המבצע.</p>
+    <p class="sheet-note">הנחות ידניות: הזן רק הטבה לכל המוצרים בסל לאחר שבדקת תנאים, סכום מינימום, תוקף, כפל ומגבלות. הטבה לא ודאית תוצג בנפרד. הטבות ציבוריות נאספות אוטומטית ממקורות נתמכים; אם לא ניתן לאמת את כל התנאים הן מוצגות בנפרד.</p>
+    <details class="personal-chain" open><summary>מקורות הטבות אשראי אוטומטיים</summary>
+      <p class="sheet-note">רענון יומי כשהיישום המקומי פועל. קישורים למקורות, שיעורי הנחה שזוהו וסטטוס איסוף. צבירה אינה הנחה בקופה.</p>
+      <button class="ghost" type="button" id="personal-refresh">רענן הטבות ציבוריות</button>
+      <div id="personal-sources" aria-live="polite"></div>
+    </details>
+    <input id="personal-filter" type="search" placeholder="חיפוש רשת" aria-label="חיפוש רשת">
+    <div id="personal-rows"></div>
+    <p id="personal-error" role="alert"></p>
+    <button class="primary" id="personal-save" type="button">שמור והפעל השוואה</button>
+  </div>
+</dialog>
+
 <dialog id="compare" class="sheet wide">
   <div class="sheet-inner">
     <div class="sheet-grab" aria-hidden="true"></div>
@@ -285,6 +303,7 @@
 <script src="/static/i18n.js"></script>
 <script src="/static/ux.js"></script>
 <script src="/static/app.js"></script>
+<script src="/static/personal.js"></script>
 <script src="/static/account.js"></script>
 <script src="/static/pwa.js"></script>
 </body>

@@ -30,7 +30,9 @@ except ImportError:  # the indexer needs lxml; these two don't
         s = re.sub(r"\d+", " ", s)
         return " ".join(s.split()).strip().lower()
 
-DEFAULT_PREFS = {"club": False, "mode": "store", "home": None, "max_km": None}
+from . import personal, credit_sources
+
+DEFAULT_PREFS = {"personal": None, "club": False, "mode": "store", "home": None, "max_km": None}
 SHARED_PRODUCE = re.compile(r"^729000000\d{4}$")  # chains reuse these codes for their own produce and bags
 
 
@@ -394,10 +396,10 @@ def compare(con, items, prefs=None, now_int=None, overrides=None, way=None):
     promos = defaultdict(lambda: defaultdict(list))
     priced = fresh  # every store priced below
     if compared and priced:
-        club_clause = "" if club else "AND pr.club_only=0"
+        club_clause = "" if club or prefs.get("personal") is not None else "AND pr.club_only=0"
         # staff discounts ("הנחת עובד") are in the files but aren't open to shoppers
         club_clause += " AND coalesce(pr.description, '') NOT LIKE '%עובד%'"
-        if not club:  # some chains mark club deals only in the text ("מבצע מועדון")
+        if not club and prefs.get("personal") is None:  # some chains mark club deals only in the text ("מבצע מועדון")
             club_clause += " AND coalesce(pr.description, '') NOT LIKE '%מועדון%'"
         pf, pargs = "", []
         if 2 * len(priced) < len(stores):
@@ -411,18 +413,24 @@ def compare(con, items, prefs=None, now_int=None, overrides=None, way=None):
               AND (pr.end_ts IS NULL OR pr.end_ts >= ?) AND (pr.start_ts IS NULL OR pr.start_ts <= ?) {club_clause}{pf}""",
                 [*compared, now_int, now_int, *pargs]):
             pr = dict(r)
-            if pr.get("club_only"):  # a club member gets the store's own club (ClubId 1), not card or other clubs
+            if prefs.get("personal") is not None:
+                candidate = personal.eligible_promo(pr, personal.profile(prefs, r["chain_id"]), r["chain_id"])
+                if candidate is None:
+                    continue
+                pr = candidate
+            elif pr.get("club_only"):  # a club member gets the store's own club (ClubId 1), not card or other clubs
                 ids = [x.strip() for x in str(pr.get("club_ids") or "").split(",") if x.strip()]
                 pr["blocked"] = not ids or any(x not in ("0", "1") for x in ids)
             promos[(r["chain_id"], r["store_id"])][r["key"]].append(pr)
     memo = {}
+    public_benefits = credit_sources.public() if prefs.get("personal") else []
 
     def shelf_name(k, chain):
         own_name = (name_flags.get((k, chain)) or shelf.get((k, chain)) or "").strip()
         card = ((products.get(k) or {}).get("name") or "").strip()
         return own_name if own_name and own_name != card else None
 
-    def price_store(sk):
+    def price_store(sk, channel):
         chain, store = sk
         deals_ok = (stores[sk]["promo_full_ts"] or 0) >= cutoff
         lines, total, covered, missing = [], 0.0, 0, []
@@ -464,18 +472,35 @@ def compare(con, items, prefs=None, now_int=None, overrides=None, way=None):
             elif (sk, k) not in new and (k, chain, store) in price_flags:
                 line.update(status="unconfirmed", reason="price", median=price_flags[(k, chain, store)])
             else:
-                cost, promo, not_counted, more = price_line(p, q, promos[sk].get(k, []), club, memo, deals_ok)
+                profile = personal.profile(prefs, chain)
+                cost, promo, not_counted, more = price_line(p, q, promos[sk].get(k, []), profile["club"] or profile["credit"], memo, deals_ok)
+                stacked, possible, candidates = (personal.product_stack(p, q, promos[sk].get(k, []), profile, cost,
+                    lambda pr: _terms(pr, p, profile["club"] or profile["credit"], memo),
+                    lambda pr: deal_cap(pr, memo), deals_ok) if prefs.get("personal") is not None else (None, 0.0, []))
+                if stacked:
+                    cost, promo, overlay = stacked
+                    promo = {**promo, "original_description": (promo.get("original_description") or promo.get("description") or "") + " + " + (overlay.get("original_description") or overlay.get("description") or ""),
+                             "credit_eligible": bool(promo.get("credit_eligible") or overlay.get("credit_eligible"))}
                 cost = round(cost, 2)
                 total += cost
                 covered += 1
                 line.update(status="ok", cost=cost, deals_not_counted=not_counted, deals_more=more,
-                            promo={"description": promo.get("description"), "club": bool(promo.get("club_only")),
+                            possible_stack_saving=possible, stack_candidates=candidates,
+                            stack_forbidden=bool(promo and personal.NO_STACK.search(" ".join(str(promo.get(k) or "") for k in ("description", "original_description", "remarks")))),
+                            promo={"description": promo.get("original_description", promo.get("description")), "club": bool(promo.get("club_only")),
+                                   "credit": bool(promo.get("credit_eligible")), "id": promo.get("promo_id"),
                                    "ends": promo.get("end_ts")} if promo else None)
             if line["status"] != "ok":
                 missing.append(k)
             lines.append(line)
-        return {"total": round(total, 2), "covered": covered, "missing": missing, "complete": n > 0 and covered == n,
-                "lines": lines}
+        complete = n > 0 and covered == n
+        benefit = personal.basket_benefit(total, lines, personal.profile(prefs, chain),
+            channel, now_int, complete and not produce)
+        benefit["public_credit_benefits"] = credit_sources.for_basket(public_benefits, chain,
+            personal.profile(prefs, chain), lines, products, complete and not produce)
+        benefit["possible_product_saving"] = personal.money(sum(l.get("possible_stack_saving", 0) for l in lines))
+        return {"total": personal.money(total - benefit["personal_discount"]), "covered": covered,
+                "missing": missing, "complete": complete, "lines": lines, **benefit}
 
     names = {r["chain_id"]: r["name_he"] for r in con.execute("SELECT chain_id, name_he FROM chains")}
 
@@ -501,14 +526,14 @@ def compare(con, items, prefs=None, now_int=None, overrides=None, way=None):
                                                   "name": st["name"], "city": clean_place(st["city"]), "distance_km": dist,
                                                   "last_price_ts": st["last_price_ts"]}
             continue
-        entry = {**st, **price_store(sk), "distance_km": dist, "lat": lat, "lon": lon,
+        entry = {**st, **price_store(sk, "store" if sk in physical else "delivery"), "distance_km": dist, "lat": lat, "lon": lon,
                  "precision": ("exact" if sk in exact else "town") if lat is not None else None,
                  "brand": own_brand.get(sk),
                  "address": clean_place(st["address"]), "city": clean_place(st["city"])}
         if way is not None and sk in way:  # on my way, a branch's distance is how far off the route it is
             entry.update(distance_km=round(way[sk][0], 1), off_km=way[sk][0], at_km=way[sk][1])
         if sk in online_set:
-            by_chain[st["chain_id"]]["online"].append(entry)
+            by_chain[st["chain_id"]]["online"].append({**entry, **price_store(sk, "delivery")} if sk in physical else entry)
         if sk in physical:
             by_chain[st["chain_id"]]["store"].append(entry)
 
@@ -634,8 +659,9 @@ def compare(con, items, prefs=None, now_int=None, overrides=None, way=None):
                 for e in every]
     # on my way: the cart spread over 1..5 branches along the route, each product where it's cheapest (app.commute)
     plans = None
+    split_unavailable = not delivery_mode and any(personal.profile(prefs, e["chain_id"]).get("rules") and personal.profile(prefs, e["chain_id"]).get("credit") for e in every)
     if way is not None:
-        plans = [] if delivery_mode else commute.plans(
+        plans = [] if delivery_mode or split_unavailable else commute.plans(
             [{**e, "chain": chain_name(e["chain_id"], names.get(e["chain_id"]))} for e in every], compared)
     seen_area, no_area_kept = set(), []
     for a in sorted(no_area, key=lambda a: a["chain"]):
@@ -643,7 +669,7 @@ def compare(con, items, prefs=None, now_int=None, overrides=None, way=None):
             seen_area.add(a["chain"])
             no_area_kept.append(a)
     return {"chains": ranked, "branches": branches, "stale": stale, "n": n, "items": item_info, "prefs": prefs,
-            "no_area": no_area_kept, "way": {"plans": plans} if way is not None else None,
+            "no_area": no_area_kept, "way": {"plans": plans, **({"personal_split_unavailable": True} if split_unavailable else {})} if way is not None else None,
             "data_ts": data_ts, "generated": int(time.time())}
 
 
@@ -657,7 +683,7 @@ def _within(price, median):
 def _slim(e):
     out = {k: e.get(k) for k in ("chain_id", "store_id", "name", "address", "city", "store_type", "total",
                                  "covered", "missing", "complete", "last_price_ts", "distance_km", "lat", "lon",
-                                 "precision", "brand")}
+                                 "precision", "brand", "subtotal_before_benefits", "personal_discount", "possible_extra_saving", "possible_product_saving", "personal_benefit", "public_credit_benefits")}
     if "at_km" in e:  # on my way
         out.update(off_km=e["off_km"], at_km=e["at_km"])
     return out

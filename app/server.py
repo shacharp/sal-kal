@@ -31,7 +31,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 
 from . import db as dbmod
-from . import auth, backfill, board, botcheck, catalog, commute, engine, geo, guard, places, reports, stats, trust
+from . import auth, backfill, board, botcheck, catalog, commute, credit_sources, engine, geo, guard, places, reports, stats, trust
 from .images import PHOTO_DIR, photo_path, want as want_photos
 from .chains import BRAND_HE, chain_name, clean_place, walk_in
 
@@ -1061,7 +1061,7 @@ def _list_key(c, p, q):
     """What a list depends on: the query, where you shop (prices near you; on the way, the route), club deals, and the
     data (new prices, a new check of them, new deals: each makes a new key)."""
     way = _commuting(p)
-    where = [p.get("home"), p.get("max_km"), bool(p.get("club")), p.get("work") if way else None,
+    where = [p.get("home"), p.get("max_km"), bool(p.get("club")), p.get("personal"), p.get("work") if way else None,
              [p.get("travel"), _detour(p)] if way else None]
     ver = [engine.get_setting(c, "deals_version", 0), _confirmed_through(c),
            c.execute("SELECT max(last_price_ts) FROM stores").fetchone()[0]]
@@ -1152,7 +1152,7 @@ def _browse(c, terms, cat, size, deal, sort, limit):
     if not rows and len(words) == 1 and len(toks) > 1 and not cdef:  # one typed phrase: best partial match
         rows = c.execute(sql, (" OR ".join('"' + t.replace('"', '""') + '"*' for t in toks),)).fetchall()
     items = _present(c, rows, 1500, toks or None)
-    pct = deal_pct(c, prefs().get("club"))
+    pct = deal_pct(c, prefs().get("club") and prefs().get("personal") is None)
     for d in items:
         d["size"] = catalog.size_of(d["name"], d["quantity"], d["unit"])
         d["save"] = pct.get(d["key"])
@@ -1260,7 +1260,7 @@ def deals(kind: str = "biggest", keys: str = "", limit: int = 12, skip_basket: i
         c.executemany("INSERT INTO near VALUES(?,?)", [sk for sk in coords if sk in fresh and sk in doors and (
             sk in way if way is not None else dist(sk) <= float(max_km))])
         join = "JOIN near n ON n.chain_id=d.chain_id AND n.store_id=d.store_id"
-    if not p.get("club"):
+    if not p.get("club") or p.get("personal") is not None:
         where.append("d.description NOT LIKE '%מועדון%'")
     if kind == "mine":
         if not want:
@@ -1806,10 +1806,41 @@ def get_settings():
         seen.add(name)
         rows.append({"chain_id": r["chain_id"], "name": name, **table.get(r["chain_id"], {})})
     rows.sort(key=lambda r: (r.get("fee") is None, r["name"]))
-    return {"prefs": prefs(), "delivery": rows, "traffic": bool(engine.get_setting(c, "maps_key", None))}
+    personal_chains = [{"chain_id": r["chain_id"], "name": chain_name(r["chain_id"], r["name_he"])}
+                       for r in c.execute("SELECT chain_id, name_he FROM chains ORDER BY name_he, chain_id")]
+    # The ids are candidates only. A ClubId is not proof of a credit-card entitlement.
+    return {"prefs": prefs(), "delivery": rows, "personal_chains": personal_chains, "traffic": bool(engine.get_setting(c, "maps_key", None))}
 
 
-PREF_KEYS = {"home", "max_km", "club", "mode", "work", "area", "travel", "detour_km", "places", "at", "from", "to"}
+@app.get("/api/personal/public-benefits")
+def public_credit_benefits():
+    return credit_sources.public()
+
+
+@app.post("/api/personal/public-benefits/refresh")
+def refresh_credit_benefits():
+    uid()
+    # Only local installations run the public scraper, not a shared public deployment.
+    if os.environ.get("SAL_LOCAL") != "1":
+        raise HTTPException(403, "local installations only")
+    threading.Thread(target=credit_sources.refresh_due, kwargs={"force": True}, daemon=True).start()
+    return {"requested": True}
+
+
+@app.get("/api/personal/credit-candidates")
+def personal_credit_candidates(chain_id: str):
+    if not engine.personal.CHAIN.fullmatch(chain_id):
+        raise HTTPException(422, "bad chain")
+    c = con()
+    now = int(time.strftime("%Y%m%d%H%M"))
+    rows = c.execute("""SELECT club_ids, min(description) AS example FROM promos
+        WHERE chain_id=? AND club_only=1 AND (end_ts IS NULL OR end_ts>=?)
+          AND (start_ts IS NULL OR start_ts<=?) AND club_ids IS NOT NULL
+        GROUP BY club_ids LIMIT 100""", (chain_id, now, now))
+    return [{"ids": r["club_ids"], "example": r["example"]} for r in rows]
+
+
+PREF_KEYS = {"home", "max_km", "club", "mode", "work", "area", "travel", "detour_km", "places", "at", "from", "to", "personal"}
 
 
 def _clean_pref(k, v):
@@ -1821,6 +1852,11 @@ def _clean_pref(k, v):
             return None if v is None else max(0.1, min(5.0, float(v)))
     except (TypeError, ValueError):
         raise HTTPException(422, f"bad {k}")
+    if k == "personal":
+        try:
+            return engine.personal.clean(v)
+        except (TypeError, ValueError, OverflowError):
+            raise HTTPException(422, "bad personal preferences")
     if k == "club":
         return bool(v)
     if k == "mode":
@@ -1935,7 +1971,7 @@ def put_settings(body: dict = Body(...)):
             p["places"] = pl
         p.pop("home", None)
         p.pop("work", None)
-        for k in ("max_km", "club", "mode", "area", "travel", "detour_km"):  # around home, or on my way (home -> work)
+        for k in ("max_km", "club", "mode", "area", "travel", "detour_km", "personal"):  # around home, or on my way (home -> work)
             if k in p:
                 p[k] = _clean_pref(k, p[k])
         was, new = effective(old), effective({**old, **p})

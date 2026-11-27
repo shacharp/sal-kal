@@ -181,6 +181,32 @@ k = line("Shufersal", KINDER, r)
 assert k["cost"] == 4.0 and k["promo"]["description"] == "מועדון קינדר ב 4" and k["promo"]["club"], k
 assert set(k["deals_not_counted"]) == {"קינדר 2 ב 8", "קינדר ב 3"}, k
 
+# Personal mode: per-chain club, mapped credit ID, unknown stacking and verified basket discount.
+# This synthetic promotion is removed below so original regression scenarios stay unchanged.
+promo(c, B, "personal-club", MILK, "מועדון חלב ב 4", 1, 4, None, club=1, club_ids="1")
+promo(c, A, "personal-credit", MILK, "חלב ב 4 למחזיקי כרטיס אשראי", 1, 4, None, club=1, club_ids="2")
+c.commit()
+solo = [{"key": MILK, "qty": 1}]
+personal_prefs = {"personal": {A: {"club": True, "credit": True, "credit_ids": ["2"], "rules": []}}}
+r = engine.compare(c, solo, personal_prefs)
+assert line("Shufersal", MILK, r)["cost"] == 4 and line("Shufersal", MILK, r)["promo"]["credit"]
+assert line("Rami Levy", MILK, r)["cost"] == 5.5
+personal_prefs["personal"][A]["credit_ids"] = []
+r = engine.compare(c, solo, personal_prefs)
+assert line("Shufersal", MILK, r)["cost"] == 6
+personal_prefs["personal"][A]["credit_ids"] = ["2"]
+personal_prefs["personal"][A]["rules"] = [{"kind":"pct","value":10,"minimum":4,"cap":0,"stack":"unknown","channel":"store"}]
+r = engine.compare(c, solo, personal_prefs)
+s = next(ch["in_store"] for ch in r["chains"] if ch["chain_id"]==A)
+assert s["total"] == 4 and s["possible_extra_saving"] == .4, s
+personal_prefs["personal"][A]["rules"][0]["stack"] = "yes"
+r = engine.compare(c, solo, personal_prefs)
+s = next(ch["in_store"] for ch in r["chains"] if ch["chain_id"]==A)
+assert s["total"] == 3.6 and s["personal_discount"] == .4, s
+c.execute("DELETE FROM promo_items WHERE promo_id LIKE 'personal-%'")
+c.execute("DELETE FROM promos WHERE promo_id LIKE 'personal-%'")
+c.commit()
+
 # a store whose deal file is out of date: its deals are listed, not counted
 c.execute("UPDATE stores SET promo_full_ts=? WHERE chain_id=?", (OLD, A))
 c.execute("UPDATE promos SET ts=? WHERE chain_id=?", (OLD, A))
@@ -384,6 +410,26 @@ engine.put_setting(g, "delivery", {})
 r = engine.compare(g, [{"key": f"{A}:1475", "qty": 1}], near)
 assert [(ch["name"], ch["complete"]) for ch in r["chains"]] == [("Rami Levy", False), ("Shufersal", False)], r["chains"]
 assert [(b["chain"], b["store_id"]) for b in r["branches"]] == [("Rami Levy", 1), ("Shufersal", 1), ("Shufersal", 52)]
+# Public offer evidence must never change the verified total or branch order.
+from app import credit_sources
+credit_sources.write({'shufersal_cal': {'status':'ok','checked':time.time(), 'offers':[
+    {'id':'private','kind':'product_scope','label':'Private label','value':5,'reason':'scope unverified'}]}}, credit_sources.cache_path())
+p = {**near, 'personal': {A: {'club':False,'credit':True,'credit_ids':[], 'rules':[]}}}
+r = engine.compare(g, gcart, p)
+s = next(ch for ch in r['chains'] if ch['chain_id']==A)['in_store']
+assert s['total']==18 and s['public_credit_benefits'][0]['value']==5
+assert r['chains'][0]['chain_id']==B
+assert not next(ch for ch in engine.compare(g,gcart,{**near,'personal':{}})['chains'] if ch['chain_id']==A)['in_store']['public_credit_benefits']
+# Explicit named card text from transparency feed can qualify without a manual ID.
+g.execute(PROMO,(A,52,'named-credit','פסטה ב 6 למחזיקי כרטיס אשראי שופרסל',1,6,None,1,PTS,None,'2'))
+g.execute('INSERT INTO promo_items VALUES(?,?,?,?,?)',(P1,A,52,'named-credit',PTS))
+g.commit()
+r = engine.compare(g,gcart,p)
+s = next(ch for ch in r['chains'] if ch['chain_id']==A)['in_store']
+assert s['total']==15 and s['lines'][0]['promo']['credit'],s
+assert r['chains'][0]['chain_id']==A
+assert next(ch for ch in engine.compare(g,gcart,{**near,'personal':{}})['chains'] if ch['chain_id']==A)['in_store']['total']==18
+
 g.close()
 
 shutil.rmtree(tmp)
