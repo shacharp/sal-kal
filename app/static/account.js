@@ -182,8 +182,10 @@ function AddressPicker(root, { home, onPick }) {
     if (home.street) st.street = { code: home.street, name: home.street_name || '' };
     st.number = home.number || null;
   }
-  const gps = window.isSecureContext && 'geolocation' in navigator;
+  const privateMode = typeof PERSONAL_PRIVATE !== 'undefined';
+  const gps = !privateMode && window.isSecureContext && 'geolocation' in navigator;
   root.innerHTML = `
+    ${privateMode ? `<p class="addr-privacy" role="note"><strong>${L() === 'he' ? 'נקודת מוצא לקניות — שמירה על פרטיות' : 'Shopping starting point — privacy'}</strong><br>${L() === 'he' ? 'הכתובת שתזינו עשויה להישלח לשירותי מפות חיצוניים. בחרו כתובת חלופית במרחק של כ־300 מטר מהבית (או ממקום פרטי אחר), ולא את הכתובת האמיתית.' : 'The address you enter may be sent to external map services. Choose an alternative address about 300 metres from home (or another private place), not the actual address.'}</p>` : ''}
     ${gps ? `<button class="addr-gps" type="button" data-gps>${ICON.gps}<span>${t('Use my current location')}</span><span class="spin" aria-hidden="true"></span></button>
       <p class="addr-or"><span>${t('or choose it')}</span></p>` : ''}
     <div class="addr-fields">
@@ -208,7 +210,7 @@ function AddressPicker(root, { home, onPick }) {
     </div>
     <div class="addr-result" aria-live="polite"></div>
     <div class="addr-map" hidden><div class="addr-map-canvas"></div><span class="addr-map-pin" aria-hidden="true"></span>
-      <p class="addr-map-hint">${t('Drag the map so the pin is on your building')}</p></div>`;
+      <p class="addr-map-hint">${privateMode ? (L() === 'he' ? 'הזיזו את הסיכה לנקודת המוצא החלופית, לא לביתכם' : 'Move the pin to your alternative starting point, not your home') : t('Drag the map so the pin is on your building')}</p></div>`;
   const $r = s => root.querySelector(s);
   const townIn = $r('[data-field="town"] input'), streetIn = $r('[data-field="street"] input'), numIn = $r('.num-in');
   const combos = {};
@@ -561,7 +563,7 @@ function openLocation(focus) {
   if (LOC.edit) setTimeout(() => $('#loc-body .place-edit')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 250);
 }
 // the name a new place starts with: the first is home, the next work
-const defaultName = () => { const pl = placesOf(); return !pl.length ? t('Home') : pl.length === 1 ? t('Work') : ''; };
+const defaultName = () => { const pl = placesOf(); return !pl.length ? (typeof PERSONAL_PRIVATE !== 'undefined' ? (L() === 'he' ? 'נקודת מוצא לקניות' : 'Shopping starting point') : t('Home')) : pl.length === 1 ? t('Work') : ''; };
 function placeEditor(x) {
   return `<div class="place-edit">
     <label class="pl-name"><span>${t('Name')}</span><input id="pl-name" maxlength="40" dir="auto" autocomplete="off" enterkeyhint="done" value="${esc(x ? placeLabel(x) : defaultName())}"></label>

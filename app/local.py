@@ -55,21 +55,21 @@ os.environ["SAL_LOCAL"] = "1"
 
 log = logging.getLogger("sal-kal")
 _cfg_lock = threading.Lock()
-DEFAULTS = {"port": 8080, "lan": False, "autostart": True, "phase": "welcome", "last_run": 0, "last_stores": 0,
+DEFAULTS = {"port": 8080, "lan": False, "autostart": False, "phase": "welcome", "last_run": 0, "last_stores": 0,
             "browser": False, "covered": [], "version": 1}
 
 
 # ---------------------------------------------------------------- settings (data/local.json)
 def load():
     try:
-        return {**DEFAULTS, **json.loads(CONFIG.read_text(encoding="utf-8"))}
+        return {**DEFAULTS, **json.loads(CONFIG.read_text(encoding="utf-8")), "lan": False, "autostart": False}
     except (OSError, ValueError):
         return dict(DEFAULTS)
 
 
 def save(**kw):
     with _cfg_lock:
-        cfg = {**load(), **kw}
+        cfg = {**load(), **kw, "lan": False, "autostart": False}
         DATA.mkdir(parents=True, exist_ok=True)
         tmp = CONFIG.with_suffix(".tmp")
         tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -482,13 +482,26 @@ def attach(app):
 
     @app.middleware("http")
     async def local_gate(request: Request, call_next):
-        # Only this computer's own names (and, when you allow it, this network's addresses): a web page you visit
-        # elsewhere can't reach Sal-Kal by pointing a domain of its own at 127.0.0.1 (DNS rebinding).
-        host = (request.headers.get("host") or "").rsplit(":", 1)[0].strip("[]").lower()
-        ok = host in ("localhost", "127.0.0.1", "::1") or (load()["lan"] and (
-            re.fullmatch(r"[\d.]+", host) or host.endswith(".local") or host == socket.gethostname().lower()))
-        if not ok:
-            return JSONResponse({"detail": "unknown host"}, status_code=421)
+        # Personal mode: never trust forwarded client addresses or Host alone.
+        # The socket peer and the actual bound port must also match.
+        peer = request.client.host if request.client else None
+        server_addr = request.scope.get("server")
+        port = server_addr[1] if server_addr else None
+        hosts = {f"localhost:{port}", f"127.0.0.1:{port}"}
+        host = request.headers.get("host", "").lower()
+        if peer != "127.0.0.1" or host not in hosts:
+            return JSONResponse({"detail": "local access only"}, status_code=403)
+        origin = request.headers.get("origin")
+        site = request.headers.get("sec-fetch-site")
+        if (site not in (None, "same-origin", "none")
+                or (origin is not None and origin != f"http://{host}")
+                or (request.method not in ("GET", "HEAD", "OPTIONS") and origin != f"http://{host}")):
+            return JSONResponse({"detail": "cross-origin request"}, status_code=403)
+        if any(k in request.headers for k in ("forwarded", "x-forwarded-for", "x-forwarded-host",
+                                              "x-forwarded-proto", "cf-connecting-ip")):
+            return JSONResponse({"detail": "proxy headers not allowed"}, status_code=403)
+        if request.url.path.startswith(("/auth/", "/admin", "/api/admin/")):
+            return JSONResponse({"detail": "online accounts and usage administration disabled"}, status_code=403)
         if request.method == "GET" and request.url.path in ("/", "/app"):
             ph = load()["phase"]
             if ph in ("welcome", "installing", "prices"):
@@ -525,16 +538,12 @@ def attach(app):
     @app.put("/api/local/settings")
     async def put_settings(request: Request):
         body = await request.json()
-        out = {}
-        if isinstance(body.get("autostart"), bool):
-            out["autostart"] = body["autostart"]
-            set_autostart(body["autostart"])
-        if isinstance(body.get("lan"), bool):
-            out["lan"] = body["lan"]
-        if out:
-            save(**out)
-        if "lan" in out:   # listening on another address needs a restart: the new runner takes over
-            threading.Timer(0.5, restart).start()
+        if body.get("lan") is True:
+            raise HTTPException(403, "LAN access disabled in Personal mode")
+        if body.get("autostart") is True:
+            raise HTTPException(403, "Autostart disabled by Personal privacy policy")
+        if body.get("autostart") is False:
+            set_autostart(False)
         return state()
 
     @app.post("/api/local/uninstall")
@@ -575,7 +584,7 @@ def serve():
     if _alive(cfg["port"]):
         log.info("already running on %s", cfg["port"])
         return
-    host = "0.0.0.0" if cfg["lan"] else "127.0.0.1"
+    host = "127.0.0.1"
     port = next((p for p in [cfg["port"], *PORTS] if _free(p, host)), None)
     if port is None:
         raise SystemExit("no free port in 8080-8099")
@@ -587,7 +596,7 @@ def serve():
     attach(server.app)
     pipeline.start()
     log.info("Sal-Kal on %s", url(cfg))
-    uvicorn.run(server.app, host=host, port=port, log_level="warning", server_header=False)
+    uvicorn.run(server.app, host=host, port=port, log_level="warning", server_header=False, proxy_headers=False)
 
 
 def _detached(*args):
@@ -773,6 +782,7 @@ def _systemd_user():
 
 def set_autostart(on):
     """Start Sal-Kal when you sign in to this computer (so prices stay current), or not."""
+    on = False  # Personal policy: manual launch only, including migrated installations.
     py, app_dir = str(sys.executable), str(APP_DIR)
     if SYSTEM == "mac":
         f = _mac_agent()
@@ -930,13 +940,16 @@ def _win_uninstall_entry(on):
         winreg.SetValueEx(k, "NoRepair", 0, winreg.REG_DWORD, 1)
 
 
-def install():
-    """After the installer has put the files in place: the icon, start at login, and Sal-Kal started and opened."""
+def install(no_start=False):
+    """Register shortcuts; optionally leave the application stopped for security verification."""
     DATA.mkdir(parents=True, exist_ok=True)
     cfg = load()
     stop()
     shortcuts()
     set_autostart(cfg["autostart"])
+    if no_start:
+        print("Sal-Kal installed. Manual start only; the server remains stopped.")
+        return
     if ensure_running():
         u = url(path="/setup" if load()["phase"] != "ready" else "/")
         webbrowser.open(u)
@@ -1019,7 +1032,7 @@ def main():
     elif cmd == "open":
         open_app()
     elif cmd == "install":
-        install()
+        install(no_start="--no-start" in sys.argv)
     elif cmd == "stop":
         stop()
     elif cmd == "uninstall":

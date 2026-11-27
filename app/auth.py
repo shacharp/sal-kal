@@ -61,6 +61,8 @@ _cfg = {"mtime": None, "data": {}}
 
 def config():
     """auth.json, re-read when it changes (so setting up a provider needs no restart)."""
+    if os.environ.get("SAL_LOCAL") == "1":
+        return {}
     p = config_path()
     try:
         m = os.stat(p).st_mtime
@@ -78,6 +80,8 @@ def config():
 
 
 def providers():
+    if os.environ.get("SAL_LOCAL") == "1":
+        return []
     c = config()
     out = []
     if (c.get("google") or {}).get("client_id") and (c.get("google") or {}).get("client_secret"):
@@ -304,6 +308,8 @@ def finish(provider, code, redirect_uri, verifier):
 
 # ---------------------------------------------------------------- setup from the command line
 def _save(cfg):
+    if os.environ.get("SAL_LOCAL") == "1":
+        return {}
     p = config_path()
     tmp = p + ".tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

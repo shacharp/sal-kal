@@ -32,6 +32,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import db as dbmod
 from . import auth, backfill, board, botcheck, catalog, commute, credit_sources, engine, geo, guard, places, reports, stats, trust
+from . import privacy as private_policy
 from .images import PHOTO_DIR, photo_path, want as want_photos
 from .chains import BRAND_HE, chain_name, clean_place, walk_in
 
@@ -141,6 +142,8 @@ def _owner():
 
 def _ev(kind, **f):
     """Note something the server saw for the usage statistics (app.stats): who, from which visit. Never fails a request."""
+    if private_policy.enabled():
+        return
     try:
         vid, sid = _visit.get()
         f.setdefault("uid", (me() or {}).get("id"))
@@ -227,7 +230,7 @@ async def who(request: Request, call_next):
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("Referrer-Policy", "same-origin")
     resp.headers.setdefault("X-Frame-Options", "DENY")
-    resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), payment=(), usb=(), geolocation=(self)")
+    resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), payment=(), usb=(), geolocation=" + ("()" if private_policy.enabled() else "(self)"))
     resp.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
     if public:  # through Cloudflare, always https: browsers never try plain http again
         resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
@@ -339,7 +342,7 @@ def limit(name, n, per):
 
 
 def _admin():
-    if not (me() or {}).get("admin"):
+    if private_policy.enabled() or not (me() or {}).get("admin"):
         raise HTTPException(403, "admin only")
 
 
@@ -351,14 +354,17 @@ def _page(name):
     p = os.path.join(STATIC, name)
     m = max(e.stat().st_mtime for d in (STATIC, os.path.join(STATIC, "landing")) if os.path.isdir(d)
             for e in os.scandir(d) if e.name.endswith((".html", ".js", ".css")))
-    hit = _pages.get(name)
+    cache_key = (name, private_policy.enabled())
+    hit = _pages.get(cache_key)
     if not hit or hit[0] != m:
         page = open(p, encoding="utf-8").read()
+        if private_policy.enabled():
+            page = page.replace('/static/usage.js', '/static/usage-private.js')
         def stamp(mt):
             f = os.path.join(STATIC, mt.group(2))
             return f'{mt.group(1)}/static/{mt.group(2)}?v={int(os.stat(f).st_mtime) if os.path.exists(f) else 0}"'
         page = re.sub(r'(src="|href=")/static/([\w./-]+\.(?:js|css))"', stamp, page)
-        hit = _pages[name] = (m, page, _csp(page))
+        hit = _pages[cache_key] = (m, page, _csp(page))
     # a fresh nonce on every page: Cloudflare's Bot Fight Mode injects its own inline detection script (different on
     # every request, so no hash can allow it) and stamps it with the nonce it finds in this header. Our own inline
     # scripts stay allowed by their hashes only.
@@ -379,6 +385,15 @@ def _sha(text):
 
 def _csp(page):
     inline = re.findall(r"<script>(.*?)</script>", page, re.S)
+    if os.environ.get("SAL_LOCAL") == "1":
+        # Local UI needs no third-party executable scripts, sign-in frames or remote avatars.
+        # Map tiles remain available pending the user's privacy policy.
+        return ("default-src 'self'; "
+                f"script-src 'self' {' '.join(_sha(s) for s in inline)} 'unsafe-hashes' {' '.join(_sha(h) for h in HANDLERS)}; "
+                "worker-src 'self' blob:; child-src blob:; frame-src 'none'; "
+                "style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; "
+                "connect-src 'self' https://tiles.openfreemap.org; media-src 'self'; manifest-src 'self'; "
+                "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
     return ("default-src 'self'; "
             f"script-src 'self' https://challenges.cloudflare.com {' '.join(_sha(s) for s in inline)} 'unsafe-hashes' {' '.join(_sha(h) for h in HANDLERS)}; "
             "worker-src 'self' blob:; child-src blob:; frame-src https://challenges.cloudflare.com; "
@@ -1453,6 +1468,8 @@ def places_locate(town: int, street: int = 0, number: int = 0):
 @app.get("/api/places/reverse")
 def places_reverse(lat: float, lon: float):
     """The address at your phone's location, when it's in Israel."""
+    if private_policy.enabled():
+        raise HTTPException(403, "Precise GPS reverse lookup disabled")
     if not (29.3 <= lat <= 33.5 and 34.2 <= lon <= 35.95):
         raise HTTPException(422, "outside Israel")
     limit("locate", 30, 60)
@@ -1485,7 +1502,7 @@ def drive(body: dict = Body(...)):
         except (TypeError, ValueError, IndexError, KeyError):
             continue
     pts = {k: coords[k] for k in want if k in coords}
-    key = engine.get_setting(c, "maps_key", None)
+    key = None if private_policy.enabled() else engine.get_setting(c, "maps_key", None)
     if not geo.drive_known((home["lat"], home["lon"]), list(pts.values()), key):  # the limit guards the routing service
         limit("drive", 40, 60)
     mins = geo.drive_minutes((home["lat"], home["lon"]), list(pts.values()), key)
@@ -1809,7 +1826,7 @@ def get_settings():
     personal_chains = [{"chain_id": r["chain_id"], "name": chain_name(r["chain_id"], r["name_he"])}
                        for r in c.execute("SELECT chain_id, name_he FROM chains ORDER BY name_he, chain_id")]
     # The ids are candidates only. A ClubId is not proof of a credit-card entitlement.
-    return {"prefs": prefs(), "delivery": rows, "personal_chains": personal_chains, "traffic": bool(engine.get_setting(c, "maps_key", None))}
+    return {"prefs": prefs(), "delivery": rows, "personal_chains": personal_chains, "traffic": not private_policy.enabled() and bool(engine.get_setting(c, "maps_key", None))}
 
 
 @app.get("/api/personal/public-benefits")
@@ -1976,7 +1993,10 @@ def put_settings(body: dict = Body(...)):
                 p[k] = _clean_pref(k, p[k])
         was, new = effective(old), effective({**old, **p})
         # home and work are kept in the saved prefs too, for what reads them directly (the usage statistics)
-        _save_user(c, prefs=json.dumps({**old, **p, "home": new["home"], "work": new["work"]}, ensure_ascii=False))
+        saved = {**old, **p, "home": new["home"], "work": new["work"]}
+        if private_policy.enabled():
+            saved["places"] = new["places"]
+        _save_user(c, prefs=json.dumps(saved, ensure_ascii=False))
         h = new["home"]
         if (h or {}).get("label") != (was.get("home") or {}).get("label"):
             _ev("address", a=(h or {}).get("town_name") or ((h or {}).get("label") or "").split(",")[-1].strip() or None,
@@ -2283,6 +2303,8 @@ def logout(request: Request):
 async def ux(request: Request):
     """A batch of usage events from usage.js (sendBeacon or fetch). Open to visitors who haven't signed in, so the
     sign-in page counts too; capped in size and rate. Answers 204 whatever happens."""
+    if private_policy.enabled():
+        return Response(status_code=204)
     if int(request.headers.get("content-length") or 0) <= 65536:
         raw = await request.body()
         if len(raw) <= 65536:

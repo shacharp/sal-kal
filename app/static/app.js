@@ -1014,7 +1014,7 @@ function hoursHTML(h, gsearch) {
   }
   if (h.hours) return `<span dir="ltr">${esc(h.hours)}</span> <small class="muted">${t('OpenStreetMap · may differ on holidays')}</small>`;
   return `<span class="muted">${h.checked === false ? t('Couldn’t check the opening hours just now') : t('Opening hours aren’t listed for this branch')} —
-    <a href="${gsearch}" target="_blank" rel="noopener">${t('see them on Google Maps')}</a></span>`;
+    <a href="${gsearch}" target="_blank" rel="noopener noreferrer">${t('see them on Google Maps')}</a></span>`;
 }
 function storeCardHTML(v, d, h) {
   const top = S.result.chains[0], best = top.in_store, n = nCompared();
@@ -1025,7 +1025,7 @@ function storeCardHTML(v, d, h) {
   const home = S.prefs.home, dest = d?.lat != null && !town ? `${d.lat},${d.lon}` : '';
   const query = [d?.brand_he || v.chain, addr || [storeName(v), realCity(v.city)].filter(Boolean).join(' ')].filter(Boolean).join(' ');
   const gsearch = 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(query);
-  const gdir = d?.route?.way ? gmapsTrip([{ lat: d.lat, lon: d.lon }])
+  const gdir = typeof PERSONAL_PRIVATE !== 'undefined' ? `https://www.google.com/maps/dir/?api=1&destination=${dest}&travelmode=driving` : d?.route?.way ? gmapsTrip([{ lat: d.lat, lon: d.lon }])
     : `https://www.google.com/maps/dir/?api=1${home ? `&origin=${home.lat},${home.lon}` : ''}&destination=${dest}&travelmode=driving`;
   const away = town ? t('about {d} (town centre)', { d: kmText(d?.km ?? v.distance_km) })
     : d?.route?.way ? wayStopText(d.route, v) : d?.route ? t('{n} km by road', { n: d.route.km }) : t('{d} away', { d: kmText(v.distance_km) });
@@ -1040,11 +1040,11 @@ function storeCardHTML(v, d, h) {
       <li title="${t('Opening hours: OpenStreetMap')}">${ICO.clock}<span class="sc-hours">${hoursHTML(h, gsearch)}</span></li>
     </ul>
     ${dest ? `<div class="sc-actions">
-      <a class="sc-btn waze" href="https://waze.com/ul?ll=${dest}&navigate=yes" target="_blank" rel="noopener" aria-label="${t('Open in Waze')}">${ICO.go}Waze</a>
-      <a class="sc-btn" href="${gdir}" target="_blank" rel="noopener" aria-label="${t('Open in Google Maps')}">${ICO.go}Google Maps</a></div>`
+      <a class="sc-btn waze" href="https://waze.com/ul?ll=${dest}&navigate=yes" target="_blank" rel="noopener noreferrer" aria-label="${t('Open in Waze')}">${ICO.go}Waze</a>
+      <a class="sc-btn" href="${gdir}" target="_blank" rel="noopener noreferrer" aria-label="${t('Open in Google Maps')}">${ICO.go}Google Maps</a></div>`
     : d && town ? `<div class="sc-actions">
-      <a class="sc-btn waze" href="https://waze.com/ul?q=${encodeURIComponent(query)}&navigate=yes" target="_blank" rel="noopener" aria-label="${t('Search in Waze')}">${ICO.go}Waze</a>
-      <a class="sc-btn" href="${gsearch}" target="_blank" rel="noopener" aria-label="${t('Search in Google Maps')}">${ICO.go}Google Maps</a></div>` : ''}
+      <a class="sc-btn waze" href="https://waze.com/ul?q=${encodeURIComponent(query)}&navigate=yes" target="_blank" rel="noopener noreferrer" aria-label="${t('Search in Waze')}">${ICO.go}Waze</a>
+      <a class="sc-btn" href="${gsearch}" target="_blank" rel="noopener noreferrer" aria-label="${t('Search in Google Maps')}">${ICO.go}Google Maps</a></div>` : ''}
 `;
 }
 let storeSeq = 0;
@@ -1143,6 +1143,10 @@ const itemName = k => S.cart.items.find(i => i.key === k)?.name || S.meta[k]?.na
 const coarse = () => matchMedia('(pointer: coarse)').matches;
 function gmapsTrip(stops) {
   const a = S.prefs.home, b = S.prefs.work;
+  if (typeof PERSONAL_PRIVATE !== 'undefined') {
+    const next = stops.find(s => s.lat != null) || b;
+    return `https://www.google.com/maps/dir/?api=1&destination=${next.lat},${next.lon}&travelmode=${G_TRAVEL[S.prefs.travel] || 'driving'}`;
+  }
   const wp = stops.filter(s => s.lat != null).map(s => `${s.lat},${s.lon}`).join('|');
   return `https://www.google.com/maps/dir/?api=1${coarse() ? '' : `&origin=${a.lat},${a.lon}`}&destination=${b.lat},${b.lon}`
     + (wp ? `&waypoints=${encodeURIComponent(wp)}` : '') + `&travelmode=${G_TRAVEL[S.prefs.travel] || 'driving'}`;
@@ -1170,7 +1174,7 @@ function wazeBtnHTML(p, legs) {
   const i = wazeNext(p, legs), l = legs[i], end = placeById(S.prefs.to);
   const mark = l.end ? `<span class="wp-leg end" aria-hidden="true">${PIN_SVG[!end || end.id === 'home' ? 'home' : 'other']}</span>`
     : `<span class="wp-leg num" aria-hidden="true">${l.num}</span>`;
-  return `<a class="sc-btn waze" id="wp-waze" href="${wazeUrl(l.lat, l.lon)}" data-leg="${i}" target="_blank" rel="noopener" aria-label="${esc(l.label)}" title="${esc(l.label)}">${ICO.go}Waze${mark}</a>`;
+  return `<a class="sc-btn waze" id="wp-waze" href="${wazeUrl(l.lat, l.lon)}" data-leg="${i}" target="_blank" rel="noopener noreferrer" aria-label="${esc(l.label)}" title="${esc(l.label)}">${ICO.go}Waze${mark}</a>`;
 }
 // a leg opened: the Waze button moves on to the next one (after the link has gone, so the tap still opens it)
 function wazeOpened(i) {
@@ -1210,7 +1214,7 @@ function renderWayPlan() {
   const stores = planStores(p);
   // Waze drives: a trip by bike or on foot goes to Google Maps only
   const car = (S.prefs.travel || 'car') === 'car', legs = car ? wazeLegs(p) : [], next = car ? wazeNext(p, legs) : -1;
-  const wazeAt = i => legs[i] ? `<a class="wp-waze${i === next ? ' next' : ''}" href="${wazeUrl(legs[i].lat, legs[i].lon)}" data-leg="${i}" target="_blank" rel="noopener" aria-label="${esc(legs[i].label)}" title="${esc(legs[i].label)}">${ICO.go}Waze</a>` : '';
+  const wazeAt = i => legs[i] ? `<a class="wp-waze${i === next ? ' next' : ''}" href="${wazeUrl(legs[i].lat, legs[i].lon)}" data-leg="${i}" target="_blank" rel="noopener noreferrer" aria-label="${esc(legs[i].label)}" title="${esc(legs[i].label)}">${ICO.go}Waze</a>` : '';
   const end = placeById(S.prefs.to);
   const list = `<ol class="wp-stops">${stores.map((st, i) => `<li class="wp-stop">
       <span class="wp-num num" aria-hidden="true">${i + 1}</span>
@@ -1233,7 +1237,7 @@ function renderWayPlan() {
         : `${t('{n} min in all', { n: trip.minutes })} · ${extraText(trip)}${trip.extra_km >= 0.1 ? ` · ${t('+{n} km', { n: trip.extra_km })}` : ''}`)
         : `<span class="spin" aria-hidden="true"></span>`}</span></p>
       <div class="wp-nav${car ? '' : ' one'}">
-        <a class="sc-btn" href="${gmapsTrip(stores)}" target="_blank" rel="noopener" aria-label="${esc(t('The whole trip in Google Maps'))}" title="${esc(t('The whole trip in Google Maps'))}">${ICO.go}Google Maps</a>
+        <a class="sc-btn" href="${gmapsTrip(stores)}" target="_blank" rel="noopener noreferrer" aria-label="${esc(typeof PERSONAL_PRIVATE !== 'undefined' ? (L() === 'he' ? 'ניווט ליעד הבא' : 'Navigate to next destination') : t('The whole trip in Google Maps'))}" title="${esc(typeof PERSONAL_PRIVATE !== 'undefined' ? (L() === 'he' ? 'ניווט ליעד הבא' : 'Navigate to next destination') : t('The whole trip in Google Maps'))}">${ICO.go}Google Maps</a>
         ${car ? wazeBtnHTML(p, legs) : ''}</div></div>`;
   el.innerHTML = head + opts + go + list + miss + `<div class="wp-foot">
       <p class="wp-total"><span>${p.complete ? t('All {n} products', { n }) : t('{a} of {n} products', { a: p.covered, n })}</span><b class="num">${money(p.total)}</b></p></div>`;
@@ -1530,7 +1534,7 @@ async function productHistory(key, names) {
 function historySource(hist, series) {
   const s = hist?.source;
   if (!s?.until || !series.some(sr => sr.points.some(p => p[0] < s.until))) return '';
-  const a = (href, text) => `<a href="${esc(href)}" target="_blank" rel="noopener">${esc(text)}</a>`;
+  const a = (href, text) => `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>`;
   const long = d => dayDate(d).toLocaleDateString(locale(), { day: 'numeric', month: 'short', year: 'numeric' });
   const weekly = s.weekly && s.daily_from ? ' ' + t('Weekly before {day}.', { day: long(s.daily_from) }) : '';
   return `<p class="trend-note">${t('Up to {day}: from {source} ({license}), adapted.',
@@ -2388,6 +2392,7 @@ async function unpackCart(s) {
   return items.length ? { name: name.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80) || t('Untitled'), items } : null;
 }
 async function shareCart() {
+  if (typeof PERSONAL_PRIVATE !== 'undefined') return toast(L() === 'he' ? 'שיתוף סל חסום מטעמי פרטיות' : 'Cart sharing disabled for privacy', null, null, 'warn');
   if (!S.cart.items.length) return toast(t('Add products first'), null, null, 'warn');
   const url = `${location.origin}/app#/share/${await packCart(S.cart)}`;
   Usage.ev('cart', { a: 'share', n: S.cart.items.length });

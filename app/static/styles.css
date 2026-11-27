@@ -2070,3 +2070,6 @@ input[type="checkbox"]:not([switch]):disabled { opacity: .45; cursor: not-allowe
 #personal-settings .personal-rule input:not([type=checkbox]), #personal-settings select, #personal-settings textarea { max-width: 100%; font: inherit; }
 #personal-settings [data-candidate-output] { white-space: pre-wrap; overflow-wrap: anywhere; }
 #personal-error { color: #bd4545; }
+
+/* Personal mode: show the warning before any address lookup. */
+.addr-privacy { font-size: .9rem; line-height: 1.55; padding: .75rem; border: 1px solid currentColor; border-radius: .5rem; margin: 0 0 .85rem; }

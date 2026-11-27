@@ -380,6 +380,8 @@ def _full():
 
 def hit(route, method, status, ms, bot):
     """One HTTP request, folded into today's per-route counts (written every 30 s)."""
+    if os.environ.get("SAL_LOCAL") == "1":
+        return
     method = method if method in METHODS else "OTHER"  # any word can be sent as a method: one row for all of them
     k = (day_of(time.time()), route, method, int(status), int(bool(bot)))
     b = next((i for i, ub in enumerate(BUCKETS) if ms < ub), len(BUCKETS))
@@ -396,6 +398,8 @@ def hit(route, method, status, ms, bot):
 
 def event(kind, uid=None, vid=None, sid=None, admin=False, page=None, a=None, b=None, n=None, data=None, ts=None):
     """An event the server itself saw (sign-in, settings, carts, errors)."""
+    if os.environ.get("SAL_LOCAL") == "1":
+        return
     ts = ts or time.time()
     if _full() or not _allow(("day", "server"), 1, DAY_SERVER, 86400):
         return
@@ -407,6 +411,8 @@ def event(kind, uid=None, vid=None, sid=None, admin=False, page=None, a=None, b=
 
 def ingest(body, *, uid, admin, ua, country, city, via, ip):
     """A batch from the browser (usage.js). Returns how many events were kept."""
+    if os.environ.get("SAL_LOCAL") == "1":
+        return 0
     if not isinstance(body, dict):
         return 0
     vid, sid = body.get("vid"), body.get("sid")

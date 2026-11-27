@@ -78,15 +78,55 @@ def parse_filename(name):
     return {"kind": kind, "chain": chain, "store": store, "ts": ts}
 
 
+# A local price feed is untrusted data, including its compression headers.
+# Bound both the archive and the *actual* decompressed stream. This is a
+# conservative per-file budget, not an OS sandbox or a total disk quota.
+MAX_XML_BYTES = 256 * 1024 * 1024
+
+
+class _BoundedXML(io.RawIOBase):
+    def __init__(self, source, limit):
+        self.source = source
+        self.remaining = limit
+
+    def readable(self):
+        return True
+
+    def readinto(self, buf):
+        if not buf:
+            return 0
+        data = self.source.read(min(len(buf), self.remaining + 1))
+        if len(data) > self.remaining:
+            raise ValueError("XML exceeds decompressed size limit")
+        buf[:len(data)] = data
+        self.remaining -= len(data)
+        return len(data)
+
+    def close(self):
+        if not self.closed:
+            try:
+                self.source.close()
+            finally:
+                super().close()
+
+
 def open_xml(path):
+    if os.path.getsize(path) > MAX_XML_BYTES:
+        raise ValueError("XML archive exceeds size limit")
     with open(path, "rb") as f:
         head = f.read(4)
     if head[:2] == b"\x1f\x8b":
-        return gzip.open(path, "rb")
-    if head[:2] == b"PK":
-        z = zipfile.ZipFile(path)
-        return io.BytesIO(z.read(z.namelist()[0]))
-    return open(path, "rb")
+        source = gzip.open(path, "rb")
+    elif head[:2] == b"PK":
+        with zipfile.ZipFile(path) as z:
+            files = [x for x in z.infolist() if not x.is_dir()]
+            if len(files) != 1 or files[0].file_size > MAX_XML_BYTES:
+                raise ValueError("unexpected ZIP layout or XML size")
+            # Stream only; no extraction or archive-controlled filesystem paths.
+            source = z.open(files[0])
+    else:
+        source = open(path, "rb")
+    return io.BufferedReader(_BoundedXML(source, MAX_XML_BYTES))
 
 
 def local(tag):
@@ -255,7 +295,7 @@ def iter_records(path, tags, require):
     try:
         enc = "windows-1255" if HEBREW_DECL.search(_head(src)) else None
         # no entities, DTDs or network: the files come from outside (a chain's portal), so they get no say
-        ctx = etree.iterparse(src, events=("end",), recover=True, huge_tree=True, resolve_entities=False,
+        ctx = etree.iterparse(src, events=("end",), recover=True, huge_tree=False, resolve_entities=False,
                               load_dtd=False, no_network=True, encoding=enc)
         header = {}
         for _, el in ctx:

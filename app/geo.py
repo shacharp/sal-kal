@@ -17,7 +17,7 @@ import urllib.parse
 import urllib.request
 
 from . import db as dbmod
-from . import guard
+from . import guard, privacy
 
 log = logging.getLogger("geo")
 UA = "Sal-basket-prices/1.0 (self-hosted grocery price comparison)"
@@ -499,6 +499,8 @@ def parse_hours(s):
 
 def drive_known(home, dests, key=None):
     """Every drive time from home to dests is cached: drive_minutes() would ask no outside service."""
+    if privacy.enabled():
+        key = None
     live, now = bool(key), time.time()
     hk = (round(home[0], 5), round(home[1], 5))
     return all((hit := _drive_cache.get((live, hk, d))) and hit[1] > now for d in dests)
@@ -506,6 +508,8 @@ def drive_known(home, dests, key=None):
 
 def drive_minutes(home, dests, key=None):
     """Minutes by car from home to each (lat, lon). Live traffic with a Google key, else typical times."""
+    if privacy.enabled():
+        key = None
     live, now = bool(key), time.time()
     hk = (round(home[0], 5), round(home[1], 5))
     out, todo = {}, []

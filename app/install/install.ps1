@@ -10,6 +10,7 @@ $ProgressPreference = 'SilentlyContinue'   # Invoke-WebRequest is many times slo
 $UvVersion = '0.13.0'
 $Src = if ($env:SAL_KAL_SOURCE) { $env:SAL_KAL_SOURCE } else { 'https://github.com/rg1989/sal-kal/archive/refs/heads/main.zip' }
 $Root = if ($env:SAL_HOME) { $env:SAL_HOME } else { Join-Path $env:LOCALAPPDATA 'Sal-Kal' }
+$Reuse = $env:SAL_KAL_REUSE_ENV -eq '1'
 
 function Step($n, $text) { Write-Host ''; Write-Host "[$n/5] $text" -ForegroundColor Yellow }
 function Fail($text) {
@@ -21,6 +22,8 @@ function Run($exe) {   # a program's own errors stop the install too
   & $exe @args
   if ($LASTEXITCODE -ne 0) { Fail "a step failed (above). Check the internet connection and try again." }
 }
+
+if ($Reuse -and (-not (Test-Path $Src -PathType Container) -or -not (Test-Path "$Root\venv\Scripts\python.exe") -or -not (Test-Path "$Root\bin\uv.exe"))) { Fail 'Offline update requires a local source folder and an existing installation' }
 
 Write-Host ''
 Write-Host 'Sal-Kal' -ForegroundColor White
@@ -34,7 +37,9 @@ try {
   Step 1 'Installer tools'
   $Uv = "$Root\bin\uv.exe"
   $have = if (Test-Path $Uv) { (& $Uv --version) -replace '^uv (\S+).*$', '$1' } else { '' }
-  if ($have -ne $UvVersion) {
+  if ($Reuse) {
+    Write-Host 'Keeping existing installer tools.'
+  } elseif ($have -ne $UvVersion) {
     $target = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
     $u = "https://github.com/astral-sh/uv/releases/download/$UvVersion/uv-$target.zip"
     Invoke-WebRequest $u -OutFile "$Tmp\uv.zip" -UseBasicParsing
@@ -48,7 +53,7 @@ try {
   }
 
   Step 2 'Python'
-  Run $Uv python install -q 3.12
+  if ($Reuse) { Write-Host 'Keeping existing Python.' } else { Run $Uv python install -q 3.12 }
 
   Step 3 'Sal-Kal'
   $Py = "$Root\venv\Scripts\python.exe"
@@ -71,16 +76,20 @@ try {
   Move-Item $New "$Root\app"
 
   Step 4 'Components (about 100 MB)'
-  if (-not (Test-Path $Py)) { Run $Uv venv -q --python 3.12 "$Root\venv" }
-  Run $Uv pip install -q --python $Py -r "$Root\app\requirements.txt" -r "$Root\app\app\install\requirements.txt"
+  if ($Reuse) {
+    Write-Host 'Keeping installed dependencies; no package downloads or upgrades.'
+  } else {
+    if (-not (Test-Path $Py)) { Run $Uv venv -q --python 3.12 "$Root\venv" }
+    Run $Uv pip install -q --python $Py -r "$Root\app\requirements.txt" -r "$Root\app\app\install\requirements.txt"
+  }
 
   Remove-Item "$Root\cache" -Recurse -Force -ErrorAction SilentlyContinue   # the download cache: 200+ MB nothing needs again
 
-  Step 5 'Starting'
+  Step 5 'Registering shortcuts (manual start only)'
   Push-Location "$Root\app"
-  try { & $Py -m app.local install; if ($LASTEXITCODE -ne 0) { Fail "it didn't start. Its log: $Root\data\sal-kal.log" } }
+  try { & $Py -m app.local install --no-start; if ($LASTEXITCODE -ne 0) { Fail "shortcut registration failed. Its log: $Root\data\sal-kal.log" } }
   finally { Pop-Location }
-  Write-Host 'The setup page opened in your browser. You can close this window.' -ForegroundColor White
+  Write-Host 'Installation complete. Sal-Kal is stopped. Open it manually after the security checks.' -ForegroundColor White
   Write-Host ''
 } finally {
   Remove-Item $Tmp -Recurse -Force -ErrorAction SilentlyContinue

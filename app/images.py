@@ -33,6 +33,26 @@ log = logging.getLogger("images")
 PHOTO_DIR = os.environ.get("SAL_PHOTOS") or os.path.join(os.path.dirname(os.path.abspath(dbmod.DB_PATH)), "photos")
 MISSING = os.path.join(PHOTO_DIR, "missing.json")
 MISS_DAYS = 30
+MAX_PHOTO_BYTES = 8 * 1024 * 1024
+MAX_PHOTO_PIXELS = 12_000_000
+PHOTO_HOSTS = frozenset({"m.pricez.co.il", "superpharmstorage.blob.core.windows.net",
+    "d226b0iufwcjmj.cloudfront.net", "www.tivtaam.co.il", "img.rami-levy.co.il",
+    "chp.co.il", "www.shufersal.co.il", "res.cloudinary.com"})
+
+
+def photo_url_check(url):
+    u = urllib.parse.urlsplit(url)
+    if (u.scheme != "https" or u.hostname not in PHOTO_HOSTS or u.username is not None
+            or u.password is not None or u.port not in (None, 443)):
+        raise ValueError("unapproved image URL")
+    return url
+
+
+class PhotoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        photo_url_check(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
 OK, MISS, SLOW, RETRY = "ok", "miss", "slow", "retry"
 
 
@@ -64,7 +84,11 @@ def cutout(im, cutoff=250, size=360):
 def save_photo(code, data, white=True):
     """Decode, cut the white background away (studio shots) or just shrink, and save as WebP. False if not an image."""
     try:
-        im = Image.open(io.BytesIO(data))
+        if len(data) > MAX_PHOTO_BYTES or not re.fullmatch(r"[0-9]{1,40}", str(code)):
+            return False
+        im = Image.open(io.BytesIO(data), formats=["JPEG", "PNG", "WEBP", "GIF"])
+        if im.width * im.height > MAX_PHOTO_PIXELS or getattr(im, "n_frames", 1) != 1:
+            return False
         im.load()
     except Exception:
         return False
@@ -145,10 +169,14 @@ class Source:
 
     def get(self, url, timeout=20):
         self.wait()
-        req = urllib.request.Request(url, headers={"User-Agent": UA, **self.headers})
+        req = urllib.request.Request(photo_url_check(url), headers={"User-Agent": UA, **self.headers})
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                return r.read()
+            with urllib.request.build_opener(PhotoRedirect()).open(req, timeout=timeout) as r:
+                photo_url_check(r.geturl())
+                raw = r.read(MAX_PHOTO_BYTES + 1)
+                if len(raw) > MAX_PHOTO_BYTES:
+                    raise ValueError("image source response too large")
+                return raw
         except urllib.error.HTTPError as e:
             if e.code in (429, 503):
                 raise Blocked(str(e.code)) from e
