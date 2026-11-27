@@ -87,6 +87,11 @@ CREATE TABLE IF NOT EXISTS u.snapshots(
   data_ts INTEGER, kind TEXT, payload TEXT);
 CREATE INDEX IF NOT EXISTS u.snapshots_cart ON snapshots(cart_id, taken_at);
 CREATE TABLE IF NOT EXISTS u.settings(key TEXT PRIMARY KEY, value TEXT);
+-- Household branch reviews are not touched by price/store ingestion.
+CREATE TABLE IF NOT EXISTS u.branch_reviews(
+  chain_id TEXT NOT NULL, store_id INTEGER NOT NULL, status TEXT NOT NULL,
+  lat REAL, lon REAL, name TEXT, address TEXT, reviewed_at INTEGER NOT NULL,
+  PRIMARY KEY(chain_id, store_id));
 -- accounts (app.auth): user 1 is the household from before accounts; prefs / delivery are that account's JSON
 CREATE TABLE IF NOT EXISTS u.users(
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, email TEXT, avatar TEXT, created INTEGER, seen INTEGER,

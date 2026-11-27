@@ -2073,3 +2073,17 @@ input[type="checkbox"]:not([switch]):disabled { opacity: .45; cursor: not-allowe
 
 /* Personal mode: show the warning before any address lookup. */
 .addr-privacy { font-size: .9rem; line-height: 1.55; padding: .75rem; border: 1px solid currentColor; border-radius: .5rem; margin: 0 0 .85rem; }
+
+/* Local branch review; no additional external resources. */
+.branch-map-legend { white-space: nowrap; font-weight: 700; }
+.br-fresh { color: #15803d; } .br-stale { color: #d97706; } .br-none { color: #9ca3af; }
+.branch-review-open { margin-block: 5px; }
+.branch-review-dialog { width: min(680px, 94vw); max-height: 82vh; overflow: auto; padding: 20px; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 14px; }
+.branch-review-dialog::backdrop { background: #0009; }
+.branch-review-dialog header, .br-search { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; justify-content: space-between; }
+.branch-review-dialog button, .branch-review-dialog input, .branch-review-dialog select, .br-pick-notice button { padding: 7px 10px; background: var(--surface-2); color: var(--ink); border: 1px solid var(--line); border-radius: 7px; }
+.br-search input { flex: 1; min-width: 100px; }
+.br-row { padding: 10px 0; border-bottom: 1px solid var(--line); display: grid; gap: 4px; }
+.br-row button { justify-self: start; }
+.br-edit { display: grid; gap: 8px; } .br-edit label { display: grid; gap: 3px; }
+.br-pick-notice { position: absolute; z-index: 5; inset: auto 10px 35px; background: var(--surface); color: var(--ink); padding: 10px; border-radius: 8px; display: flex; gap: 8px; align-items: center; }

@@ -301,7 +301,7 @@ function renderStores() {
   }).join('');
 }
 function pin(id) { haptic('select'); S.pin = id; S.sel = null; renderBasket(); drawPins(); renderStoreCard(true); }
-S.allBranches = local.get('branches') === 'all';
+S.allBranches = local.get('branches') === 'all' || (typeof PERSONAL_PRIVATE !== 'undefined' && local.get('branches') == null);
 function setAllBranches(on) {
   haptic('select');
   S.allBranches = on;
@@ -740,6 +740,78 @@ function markRail() {
   $$('#rail-list .rail-cat').forEach(a => { a.classList.toggle('on', a.dataset.slug === on); a.toggleAttribute('aria-current', a.dataset.slug === on); });
 }
 
+// Personal branch review: the default queue excludes every locally reviewed branch.
+const brText = (he, en) => L() === 'he' ? he : en;
+const brPrice = p => ({fresh: brText('מחירים עדכניים','Fresh prices'), stale: brText('מחירים ישנים','Stale prices'), none: brText('ללא מחירים','No prices')})[p] || '';
+const brPrecision = p => ({manual: brText('מיקום ידני','Manual location'), exact: brText('מיקום מדויק','Exact location'), town: brText('מיקום משוער (עיר)','Approximate (town)'), missing: brText('מיקום לא ידוע','Unknown location')})[p] || '';
+let branchDialog, branchPick = null, branchSeq = 0;
+function brDialog() {
+  if (branchDialog) return branchDialog;
+  const d = branchDialog = document.createElement('dialog'); d.className = 'branch-review-dialog';
+  document.body.append(d); return d;
+}
+function openBranchReviews(q = '', mode = 'pending') {
+  const d = brDialog();
+  d.innerHTML = `<header><strong>${brText('ניהול ובקרת סניפים','Review branches')}</strong><button type="button" data-br-close>×</button></header>
+    <p>${brText('תיקון או אישור מסירים את הסניף מרשימת הבדיקה. ניתן לערוך שוב דרך סניפים שאושרו.','Saving a review removes the branch from the pending list. Edit it again via Reviewed.')}</p>
+    <form class="br-search"><input name="q" aria-label="${brText('חיפוש','Search')}" placeholder="${brText('שם, כתובת או מזהה סניף','Name, address or branch ID')}" value="${esc(q)}" maxlength="120">
+    <select name="mode"><option value="pending">${brText('דורשים בדיקה','Pending')}</option><option value="all">${brText('כל הסניפים','All branches')}</option><option value="reviewed">${brText('סניפים שאושרו','Reviewed')}</option></select><button>${brText('חפש','Search')}</button></form><div data-br-results></div>`;
+  const form = d.querySelector('form'); form.elements.mode.value = mode;
+  d.querySelector('[data-br-close]').onclick = () => d.close();
+  const run = async () => {
+    const seq = ++branchSeq, result = d.querySelector('[data-br-results]');
+    const query = form.elements.q.value, filter = form.elements.mode.value;
+    result.textContent = brText('טוען…','Loading…');
+    try {
+      const data = await api(`/api/local/branch-reviews?mode=${encodeURIComponent(filter)}&q=${encodeURIComponent(query)}`);
+      if (seq !== branchSeq) return;
+      result.innerHTML = `<p>${data.stores.length} / ${data.total}</p>`;
+      for (const st of data.stores) {
+        const row = document.createElement('div'); row.className = 'br-row';
+        row.innerHTML = `<strong>${esc(st.name || st.chain)}</strong><div>${esc(st.chain)} · ${esc(st.brand || '')} · ${esc(st.address)} ${esc(st.city)}</div><small>${esc(st.chain_id)}/${esc(st.store_id)} · ${esc(brPrecision(st.precision))} · ${esc(brPrice(st.price_status))} · ${esc(st.kind)}${st.km != null ? ' · ' + st.km + ' km' : ''}</small>`;
+        const edit = document.createElement('button'); edit.type = 'button'; edit.textContent = brText('תיקון / אישור','Correct / confirm'); edit.onclick = () => editBranch(st, query, filter); row.append(edit); result.append(row);
+      }
+    } catch { result.textContent = brText('לא ניתן לטעון סניפים','Could not load branches'); }
+  };
+  form.onsubmit = e => { e.preventDefault(); run(); }; form.elements.mode.onchange = run;
+  if (!d.open) d.showModal(); run();
+}
+function editBranch(st, q, mode, draft = null) {
+  const d = brDialog(), rev = st.review || {};
+  const v = draft || {status: rev.status || 'source', name: rev.name || '', address: rev.address || '', lat: rev.lat, lon: rev.lon};
+  d.innerHTML = `<header><strong>${esc(st.name || st.chain)}</strong><button type="button" data-br-back>${brText('חזרה','Back')}</button></header>
+    <p>${esc(st.address)} · ${esc(brPrecision(st.precision))} · ${esc(brPrice(st.price_status))}</p>
+    <p>${brText('השאר שדה ריק כדי להשתמש בנתוני המקור. שמירה מאשרת את הסניף ומסירה אותו מתור הבדיקה.','Leave a field blank to keep source data. Saving confirms the branch and removes it from the queue.')}</p>
+    <form class="br-edit"><label>${brText('סיווג','Classification')}<select name="status"><option value="source">${brText('לפי המקור / מאושר','Source / confirmed')}</option><option value="shop">${brText('סניף פעיל','Physical shop')}</option><option value="closed">${brText('סגור','Closed')}</option><option value="online">${brText('חנות מקוונת','Online shop')}</option><option value="hidden">${brText('הסתר / אינו סניף','Hide / not a branch')}</option></select></label>
+    <label>${brText('שם מתוקן','Corrected name')}<input name="name" maxlength="200" value="${esc(v.name)}"></label><label>${brText('כתובת מתוקנת','Corrected address')}<input name="address" maxlength="200" value="${esc(v.address)}"></label>
+    <label>Latitude<input name="lat" type="number" step="any" min="29" max="34" value="${esc(v.lat ?? '')}"></label><label>Longitude<input name="lon" type="number" step="any" min="34" max="36" value="${esc(v.lon ?? '')}"></label>
+    <button type="button" data-br-pick ${!map?.loaded() ? 'disabled' : ''}>${brText('בחירת מיקום במפה','Pick location on map')}</button>
+    <button type="submit">${brText('שמור ואשר','Save and confirm')}</button>${st.review ? `<button type="button" data-br-reset>${brText('בטל תיקון ואישור','Reset review')}</button>` : ''}<p role="status"></p></form>`;
+  const form = d.querySelector('form'); form.elements.status.value = v.status;
+  const payload = () => ({status: form.elements.status.value, name: form.elements.name.value, address: form.elements.address.value, lat: form.elements.lat.value === '' ? null : +form.elements.lat.value, lon: form.elements.lon.value === '' ? null : +form.elements.lon.value});
+  const path = `/api/local/branch-reviews/${encodeURIComponent(st.chain_id)}/${st.store_id}`;
+  const done = async (method, body) => {
+    try { await api(path, {method, body}); openBranchReviews(q, mode); await updateMap(); compareNow(); }
+    catch { form.querySelector('[role=status]').textContent = brText('השמירה נכשלה. בדוק את השדות.','Save failed. Check fields.'); }
+  };
+  form.onsubmit = e => { e.preventDefault(); done('PUT', payload()); };
+  d.querySelector('[data-br-back]').onclick = () => openBranchReviews(q, mode);
+  const reset = d.querySelector('[data-br-reset]'); if (reset) reset.onclick = () => done('DELETE');
+  d.querySelector('[data-br-pick]').onclick = () => {
+    branchPick = {st, q, mode, draft: payload()}; d.close();
+    const bar = document.createElement('div'); bar.className = 'br-pick-notice'; bar.id = 'br-pick-notice';
+    bar.textContent = brText('לחץ על מיקום הסניף במפה','Click the branch location on the map');
+    const cancel = document.createElement('button'); cancel.textContent = brText('ביטול','Cancel'); cancel.onclick = () => finishBranchPick(); bar.append(cancel); $('#map-wrap').append(bar);
+  };
+  if (!d.open) d.showModal();
+}
+function finishBranchPick(lat, lon) {
+  const p = branchPick; if (!p) return;
+  branchPick = null; $('#br-pick-notice')?.remove();
+  if (lat != null) { p.draft.lat = +lat.toFixed(6); p.draft.lon = +lon.toFixed(6); }
+  editBranch(p.st, p.q, p.mode, p.draft);
+}
+
 // ---------------------------------------------------------------- map: home, distance limit, stores
 // Vector map (OpenFreeMap tiles, MapLibre) restyled in Sal's colours: roads, home and stores in the brand yellow.
 let map = null, homeMarker = null, workMarker = null, mapData = null, mapBase = null, mapLib = null;
@@ -807,7 +879,7 @@ function addOverlays() {
   map.addSource('stores', { type: 'geojson', data: empty });
   map.addLayer({ id: 'stores', type: 'circle', source: 'stores', paint: {
     'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 3, 14, 5.5, 17, 8],
-    'circle-color': C.dot, 'circle-stroke-color': C.bg, 'circle-stroke-width': 2 } });
+    'circle-color': ['match', ['get', 'price_status'], 'fresh', '#15803d', 'stale', '#d97706', 'none', '#9ca3af', C.dot], 'circle-stroke-color': C.bg, 'circle-stroke-width': 2 } });
   drawMapData(false);
   drawRoute(false);
   drawPlan(false);
@@ -869,7 +941,7 @@ function drawDots() {
       .map(v => ({ lat: v.lat, lon: v.lon, chain: v.chain, name: storeName(v), km: v.distance_km, precision: v.precision, brand: v.brand }))
     : mapData.stores;
   map.getSource('stores').setData({ type: 'FeatureCollection', features: dots.map(x => ({ type: 'Feature',
-    properties: { chain: x.chain, name: x.name, km: x.km, precision: x.precision || '', brand: x.brand || '' }, geometry: { type: 'Point', coordinates: [x.lon, x.lat] } })) });
+    properties: { chain: x.chain, name: x.name, km: x.km, precision: x.precision || '', brand: x.brand || '', price_status: x.price_status || '', chain_id: x.chain_id || '', store_id: x.store_id ?? -1 }, geometry: { type: 'Point', coordinates: [x.lon, x.lat] } })) });
 }
 function renderMapInfo() {
   const info = $('#map-info');
@@ -884,6 +956,11 @@ function renderMapInfo() {
         <button type="button" data-branches="best" aria-pressed="${!S.allBranches}">${t('Cheapest per chain')} <b>${S.result.chains.length}</b></button>
         <button type="button" data-branches="all" aria-pressed="${S.allBranches}">${t('All branches')} <b>${mapData.total}</b></button></span>`
     : `<span class="mi-dot"></span><span>${t('{branches} of {chains} {where}', { branches: `<strong>${plural(mapData.total, 'branch')}</strong>`, chains: `<strong>${plural(chains, 'chain')}</strong>`, where })}</span>`;
+  if (mapData.personal_branches) {
+    const c = mapData.price_counts || {};
+    info.insertAdjacentHTML('beforeend', `<span class="branch-map-legend" title="${brText('מחירים עדכניים / ישנים / חסרים', 'Fresh / stale / missing prices')}"><span class="br-fresh">● ${c.fresh || 0}</span> <span class="br-stale">● ${c.stale || 0}</span> <span class="br-none">● ${c.none || 0}</span></span>`);
+  }
+
 }
 $('#map-info').addEventListener('click', e => { const b = e.target.closest('[data-branches]'); if (b) setAllBranches(b.dataset.branches === 'all'); });
 // around home or on my way: one switch on the map (on my way needs a work address first: the sheet asks for it)
@@ -892,7 +969,7 @@ const ICO_AREA = {
   route: '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="5" cy="15" r="2.2" fill="currentColor"/><circle cx="15" cy="5" r="2.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M6.9 13.6c2.2-1.3 1.2-4.2 3.6-5.2 1.3-.6 2.3-.4 3-1.3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-dasharray="2.2 2.4"/></svg>',
 };
 // above the map, on the home page and at checkout: around a place | on the way, and which places
-const RADII_KM = [1, 2, 3, 5, 10, 20, null];
+const RADII_KM = [1, 2, 3, 4, 5, 10, 20, null];
 const placeOptions = cur => placesOf().map(x => `<option value="${esc(x.id)}"${x.id === cur ? ' selected' : ''}>${esc(placeLabel(x))}</option>`).join('')
   + `<option value="+">${esc(t('Add a place…'))}</option>`;
 function renderWhere() {
@@ -913,8 +990,12 @@ function renderWhere() {
       <button type="button" role="radio" data-area="home" aria-checked="${!way}">${ICO_AREA.home}<span>${t('Around a place')}</span></button>
       <button type="button" role="radio" data-area="route" aria-checked="${way}">${ICO_AREA.route}<span>${t('On the way')}</span></button></div>
     <div class="where-pick">${pick}</div>`;
+  if (typeof PERSONAL_PRIVATE !== 'undefined') {
+    el.insertAdjacentHTML('beforeend', `<button class="pill branch-review-open" type="button" data-branch-review>${brText('ניהול ובקרת סניפים', 'Review branches')}</button>`);
+  }
 }
 $('#where').addEventListener('click', e => {
+  if (e.target.closest('[data-branch-review]')) { openBranchReviews(); return; }
   const a = e.target.closest('[data-area]');
   if (a) { if ((a.dataset.area === 'route') !== (S.prefs.area === 'route')) { haptic('select'); setPrefs({ area: a.dataset.area }); } return; }
   if (e.target.closest('[data-swap]')) { haptic('select'); setPrefs({ from: S.prefs.to, to: S.prefs.from }); return; }
@@ -999,9 +1080,21 @@ async function initMapOnce() {
   drawPins();
   const pop = new maplibregl.Popup({ closeButton: false, offset: 10, className: 'sal-pop' });
   map.on('click', 'stores', e => {
+    if (branchPick) return;
     const f = e.features[0].properties;
-    pop.setLngLat(e.lngLat).setHTML(`<strong>${esc(cn(f.chain))}</strong>${f.brand ? ` · <bdi>${esc(f.brand)}</bdi>` : ''}<br><bdi>${esc(f.name)}</bdi> · ${distOf({ precision: f.precision, distance_km: +f.km })}`).addTo(map);
+    const content = document.createElement('div');
+    content.innerHTML = `<strong>${esc(cn(f.chain))}</strong>${f.brand ? ` · <bdi>${esc(f.brand)}</bdi>` : ''}<br><bdi>${esc(f.name)}</bdi> · ${distOf({ precision: f.precision, distance_km: +f.km })}`;
+    if (mapData?.personal_branches && f.chain_id) {
+      const status = document.createElement('div');
+      status.textContent = `${brPrice(f.price_status)} · ${brPrecision(f.precision)}`;
+      const btn = document.createElement('button');
+      btn.type = 'button'; btn.className = 'pill'; btn.textContent = brText('בדיקה / תיקון', 'Review / correct');
+      btn.addEventListener('click', () => { pop.remove(); openBranchReviews(`${f.chain_id} ${f.store_id}`, 'all'); });
+      content.append(status, btn);
+    }
+    pop.setLngLat(e.lngLat).setDOMContent(content).addTo(map);
   });
+  map.on('click', e => { if (branchPick) finishBranchPick(e.lngLat.lat, e.lngLat.lng); });
   map.on('mouseenter', 'stores', () => { map.getCanvas().style.cursor = 'pointer'; });
   map.on('mouseleave', 'stores', () => { map.getCanvas().style.cursor = ''; });
 }

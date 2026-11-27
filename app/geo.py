@@ -19,7 +19,7 @@ import urllib.request
 from . import network_activity
 
 from . import db as dbmod
-from . import guard, privacy
+from . import guard, privacy, branch_review
 
 log = logging.getLogger("geo")
 UA = "Sal-basket-prices/1.0 (self-hosted grocery price comparison)"
@@ -253,7 +253,7 @@ def _brands(con):
     return {cid: f"{he.get(cid, '')} {BRAND_HE.get(chain_name(cid), '')}" for cid in ids}
 
 
-def located(con):
+def _source_located(con):
     """(chain_id, store_id) -> (lat, lon, precision): "exact" = found at its own street address in its own town;
     "town" = its town's point (the town's own query, a tail of its name that is a town, a search by the store's name,
     an address the map service only knows as its town, or the official town point when no point found fits). Points
@@ -292,6 +292,20 @@ def located(con):
     if len(_located) > 8:
         _located.clear()
     _located[key] = out
+    return out
+
+
+def located(con):
+    """Overlay manually confirmed coordinates without modifying the geocoder cache."""
+    source = _source_located(con)
+    reviews = branch_review.all_reviews(con)
+    if not reviews:
+        return source
+    out = dict(source)
+    for sk, review in reviews.items():
+        if (review['lat'] is not None and review['lon'] is not None
+                and con.execute('SELECT 1 FROM stores WHERE chain_id=? AND store_id=?', sk).fetchone()):
+            out[sk] = (review['lat'], review['lon'], 'exact')
     return out
 
 

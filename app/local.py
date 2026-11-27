@@ -226,8 +226,12 @@ def wanted_stores(con=None):
     a, b = by.get(p.get("from")) or places[0], by.get(p.get("to"))
     route = p.get("area") == "route" and b is not None and b is not a
     detour = float(p.get("detour_km") or 1) + MARGIN_KM
+    from . import branch_review
+    reviews = branch_review.all_reviews(con)
     out = []
     for sk, (lat, lon) in geo.store_coords(con).items():
+        if reviews.get(sk, {}).get('status') in ('closed', 'hidden'):
+            continue
         if any(geo.km(lat, lon, x["lat"], x["lon"]) <= r for x in places) or (route and _seg_km(lat, lon, a, b) <= detour):
             out.append(sk)
     return sorted(out)

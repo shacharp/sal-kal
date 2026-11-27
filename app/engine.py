@@ -13,6 +13,7 @@ import time
 from collections import defaultdict
 
 from . import commute, deal_terms, geo, trust
+from . import branch_review
 from .chains import DELIVERY_DEFAULTS, chain_name, clean_place, general_web_shop, store_kind, sub_brand
 
 try:
@@ -168,7 +169,7 @@ def line_cost(price, qty, promos, club=False):
 
 
 def _kind(store):
-    return store_kind(store["chain_id"], store["name"], store["store_type"], store.get("sub_chain"))
+    return store.get("_review_kind") or store_kind(store["chain_id"], store["name"], store["store_type"], store.get("sub_chain"))
 
 
 def _is_online(store):
@@ -284,6 +285,8 @@ def compare(con, items, prefs=None, now_int=None, overrides=None, way=None):
 
     stores = {(r["chain_id"], r["store_id"]): dict(r) for r in con.execute(
         "SELECT chain_id, store_id, name, address, city, store_type, sub_chain, last_price_ts, promo_full_ts FROM stores")}
+    reviews = branch_review.all_reviews(con)
+    stores = {sk: branch_review.apply(st, reviews.get(sk)) for sk, st in stores.items()}
     chain_ids = sorted({sk[0] for sk in stores})
 
     # produce / in-store codes differ per chain: each store shows its own item, or same-name items, never compared

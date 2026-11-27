@@ -31,7 +31,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 
 from . import db as dbmod
-from . import auth, backfill, board, botcheck, catalog, commute, credit_sources, engine, geo, guard, places, reports, stats, trust
+from . import auth, backfill, board, botcheck, branch_review, catalog, commute, credit_sources, engine, geo, guard, places, reports, stats, trust
 from . import privacy as private_policy
 from .images import PHOTO_DIR, photo_path, want as want_photos
 from .chains import BRAND_HE, chain_name, clean_place, walk_in
@@ -810,9 +810,12 @@ _near_cache = {}
 def _doors(c, fresh=True):
     """The branches you can walk into (chains.walk_in: not a web shop, an online warehouse, a delivery app's listing
     or another brand's shop), with current prices (fresh: within trust.FRESH_HOURS, as the ranking counts them)."""
-    return {(r[0], r[1]) for r in c.execute(
-        "SELECT chain_id, store_id, name, store_type, sub_chain FROM stores WHERE last_price_ts > 0 AND last_price_ts >= ?",
-        (trust.fresh_cutoff() if fresh else 0,)) if walk_in(r[0], r[2], r[3], r[4])}
+    reviews = branch_review.all_reviews(c)
+    where = "" if private_policy.enabled() and not fresh else " WHERE last_price_ts > 0 AND last_price_ts >= ?"
+    args = () if not where else (trust.fresh_cutoff() if fresh else 0,)
+    return {(r['chain_id'], r['store_id']) for r in c.execute(
+        "SELECT chain_id, store_id, name, store_type, sub_chain FROM stores" + where, args)
+        if branch_review.kind(r, reviews.get((r['chain_id'], r['store_id']))) == 'shop'}
 
 
 def _near_stores(c):
@@ -1403,6 +1406,8 @@ def stores_near(limit: int = 600):
     if not home:
         return {"home": None, "max_km": None, "stores": []}
     names = {r["chain_id"]: r["name_he"] for r in c.execute("SELECT chain_id, name_he FROM chains")}
+    if private_policy.enabled():
+        return _personal_near(c, p, limit)
     doors = _doors(c)  # branches you can walk into, with current prices (as ranked): no web shops, no stale files
     info = {(r["chain_id"], r["store_id"]): r for r in c.execute(
         "SELECT chain_id, store_id, name, city FROM stores WHERE last_price_ts > 0")}
@@ -1431,6 +1436,118 @@ def stores_near(limit: int = 600):
         out.update(max_km=None, work=p["work"], travel=p.get("travel") or "car", detour_km=_detour(p),
                    route={k: path[k] for k in ("coords", "minutes", "km", "straight")})
     return out
+
+
+
+def _branch_rows(c):
+    names = {r['chain_id']: r['name_he'] for r in c.execute('SELECT chain_id,name_he FROM chains')}
+    reviews = branch_review.all_reviews(c)
+    coords = geo.located(c)
+    tn = {r[0]: r[1] for r in c.execute('SELECT code,name FROM towns')} if geo._has_towns(c) else {}
+    ti, brands = geo.town_index(tn), geo._brands(c)
+    cutoff = trust.fresh_cutoff()
+    for raw in c.execute('SELECT * FROM stores'):
+        sk = (raw['chain_id'], raw['store_id'])
+        rev = reviews.get(sk)
+        row = branch_review.apply(raw, rev)
+        ll = coords.get(sk)
+        town, _ = geo.store_town(raw, tn, ti, brands.get(sk[0], ''))
+        kind = branch_review.kind(raw, rev)
+        yield {'chain_id': sk[0], 'store_id': sk[1], 'chain': chain_name(sk[0], names.get(sk[0])),
+               'name': row['name'] or '', 'address': row['address'] or '', 'city': tn.get(town) or clean_place(row['city']),
+               'town': town, 'brand': engine.sub_brand(row['sub_chain']), 'kind': kind,
+               'lat': ll[0] if ll else None, 'lon': ll[1] if ll else None,
+               'precision': ('manual' if rev and rev['lat'] is not None else ll[2]) if ll else 'missing',
+               'price_status': branch_review.price_status(raw['last_price_ts'], cutoff), 'last_price_ts': raw['last_price_ts'],
+               'review': rev, 'needs_review': not rev and (not ll or ll[2] != 'exact' or kind != 'shop')}
+
+
+def _personal_near(c, p, limit):
+    home, max_km = p['home'], p.get('max_km')
+    path, way = _way(c, p)
+    near = []
+    for r in _branch_rows(c):
+        if r['kind'] != 'shop' or r['lat'] is None:
+            continue
+        sk = (r['chain_id'], r['store_id'])
+        if way is not None and sk not in way:
+            continue
+        d = way[sk][0] if way is not None else geo.km(home['lat'], home['lon'], r['lat'], r['lon'])
+        if way is None and d > float(max_km or 15):
+            continue
+        near.append({**r, 'km': round(d, 1), **({'at': way[sk][1]} if way is not None else {})})
+    near.sort(key=lambda r: (r['km'], r['chain_id'], r['store_id']))
+    counts = Counter(r['price_status'] for r in near)
+    out = {'home': home, 'max_km': max_km, 'total': len(near), 'stores': near[:limit],
+           'price_counts': dict(counts), 'personal_branches': True}
+    if way is not None:
+        out.update(max_km=None, work=p['work'], travel=p.get('travel') or 'car', detour_km=_detour(p),
+                   route={k: path[k] for k in ('coords', 'minutes', 'km', 'straight')})
+    return out
+
+
+def _branch_local_only():
+    if not private_policy.enabled():
+        raise HTTPException(404, 'local only')
+
+
+@app.get('/api/local/branch-reviews')
+def branch_reviews(q: str = '', mode: str = 'pending'):
+    _branch_local_only()
+    c, p = con(), prefs()
+    home = p.get('home')
+    if mode not in ('pending', 'all', 'reviewed') or len(q) > 120:
+        raise HTTPException(422, 'invalid filter')
+    terms = q.casefold().split()
+    id_pair = re.fullmatch(r'(\d{13})[ /]+(\d+)', q.strip())
+    rows = []
+    for r in _branch_rows(c):
+        if mode == 'pending' and not r['needs_review'] or mode == 'reviewed' and not r['review']:
+            continue
+        d = geo.km(home['lat'], home['lon'], r['lat'], r['lon']) if home and r['lat'] is not None else None
+        # Uncertain locations can be candidates even outside the chosen radius: their town may overlap it.
+        candidate = bool(home and (d is not None and d <= float(p.get('max_km') or 15)
+                         or r['precision'] in ('town', 'missing') and geo.in_town((home['lat'], home['lon']), r['town'])))
+        if id_pair:
+            if (r['chain_id'], r['store_id']) != (id_pair[1], int(id_pair[2])):
+                continue
+        elif terms:
+            hay = ' '.join(str(r[k] or '') for k in ('chain','name','address','city','brand','chain_id','store_id')).casefold()
+            if not all(w in hay for w in terms):
+                continue
+        elif not candidate and mode != 'reviewed':
+            continue
+        rows.append({**r, 'km': round(d, 2) if d is not None else None})
+    rows.sort(key=lambda r: (r['km'] is None, r['km'] or 0, r['name']))
+    return {'total': len(rows), 'stores': rows[:300]}
+
+
+@app.put('/api/local/branch-reviews/{chain_id}/{store_id}')
+def put_branch_review(chain_id: str, store_id: int, body: dict = Body(...)):
+    _branch_local_only()
+    c = con()
+    try:
+        branch_review.save(c, chain_id, store_id, body)
+    except KeyError:
+        raise HTTPException(404, 'unknown branch')
+    except (ValueError, OverflowError):
+        raise HTTPException(422, 'invalid branch review')
+    _near_cache.clear()
+    _way_cache.clear()
+    _lists.clear()
+    _deals_cache.clear()
+    return {'ok': True}
+
+
+@app.delete('/api/local/branch-reviews/{chain_id}/{store_id}')
+def delete_branch_review(chain_id: str, store_id: int):
+    _branch_local_only()
+    branch_review.reset(con(), chain_id, store_id)
+    _near_cache.clear()
+    _way_cache.clear()
+    _lists.clear()
+    _deals_cache.clear()
+    return {'ok': True}
 
 
 @app.post("/api/way/trip")
@@ -1734,6 +1851,9 @@ def store_info(chain_id: str, store_id: int):
     how far its town is ("km", in a straight line)."""
     c = con()
     s, chain, he = _store_row(c, chain_id, store_id)
+    rev = branch_review.all_reviews(c).get((chain_id, store_id))
+    if rev:
+        s = {**dict(s), **{k: rev[k] for k in ("name", "address") if rev[k]}}
     city = (s["city"] or "").strip()
     if city.isdigit():  # often a CBS town code
         t = c.execute("SELECT name FROM towns WHERE code=?", (int(city),)).fetchone() if geo._has_towns(c) else None
