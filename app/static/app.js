@@ -74,6 +74,15 @@ const countText = (covered, isFull, n = nCompared(), noun = '') => !n ? t('Not c
   : isFull ? (n === 1 ? t('has it') : noun ? t('all {n} products', { n }) : t('all {n}', { n }))
   : noun ? t('{a} of {n} products', { a: covered, n }) : t('{a} of {n}', { a: covered, n });
 const priceUnit = key => S.meta[key]?.is_weighted ? perKg() : '';
+const unitsText = it => t('{n} units', { n: it.unit_count });
+const cartQtyText = (it, kg) => ProduceQty.inUnits(it) ? `${unitsText(it)} ≈ ${fmtQty(it.qty, true)}` : fmtQty(it.qty, kg);
+const estimateMoney = n => `≈ ${money(n)}`;
+function weightControls(it, kg) {
+  if (!kg && !ProduceQty.inUnits(it)) return '';
+  return ProduceQty.inUnits(it)
+    ? `<button type="button" class="weight-choice" data-weight-grams title="${t('Change estimated grams per unit')}">${t('{n} g/unit', {n: it.unit_grams})}</button><button type="button" class="weight-choice" data-weight-kg>${t('Use kg')}</button>`
+    : `<button type="button" class="weight-choice" data-weight-units>${t('Use units')}</button>`;
+}
 function pricesFrom(ts) {  // "Prices from 09:30" today, "Prices from 4 Nov 22:10" before
   const d = tsDate(ts);
   if (!d) return '';
@@ -171,7 +180,7 @@ const wide = () => matchMedia('(min-width: 1100px)').matches;
 function itemNote(it, c, l) {
   const m = S.meta[it.key] || {}, kg = m.is_weighted;
   if (!l) return metaHTML(it);
-  const each = p => it.qty !== 1 ? `${fmtQty(it.qty, kg)} × ${money(p)}` : money(p) + (kg ? perKg() : '');
+  const each = p => ProduceQty.inUnits(it) ? `${esc(cartQtyText(it, kg))} × ${money(p)}${perKg()}` : it.qty !== 1 ? `${fmtQty(it.qty, kg)} × ${money(p)}` : money(p) + (kg ? perKg() : '');
   if (l.status === 'missing') return `<span class="warn">${t('Not at {chain}', { chain: esc(cn(c.name)) })}</span>`;
   if (l.status === 'unconfirmed') return `<span class="unc">${unconfText(l)} · ${t('Not counted')}</span>`;
   if (l.status === 'not_compared') {
@@ -184,9 +193,9 @@ function itemNote(it, c, l) {
 }
 function itemPrice(it, l) {
   if (!l) return S.comparing && !S.result ? '<span class="sk-price" aria-hidden="true"></span>' : '';
-  if (l.status === 'ok') return (l.promo ? dealTip(l) : '') + money(l.cost);
+  if (l.status === 'ok') return (l.promo ? dealTip(l) : '') + (ProduceQty.inUnits(it) ? estimateMoney(l.cost) : money(l.cost));
   if (l.status === 'unconfirmed') return money(l.full ?? l.price * it.qty);
-  if (l.status === 'not_compared') { const p = ncPick(l); return p ? money(p.price * it.qty) : '—'; }
+  if (l.status === 'not_compared') { const p = ncPick(l); return p ? (ProduceQty.inUnits(it) ? estimateMoney(p.price * it.qty) : money(p.price * it.qty)) : '—'; }
   return '—';
 }
 // the usual "more about this" mark: a circled i, in the deal colour where it explains a deal
@@ -211,14 +220,14 @@ function renderBasket() {
   const keep = li && { i: li.dataset.i, val: a.matches('input') ? a.value : null,
                        sel: a.matches('input') ? 'input' : `[data-step="${a.dataset.step}"]` };
   $('#drawer-items').innerHTML = items.map((it, i) => {
-    const m = S.meta[it.key] || {}, kg = m.is_weighted, l = lineAt(c, it.key), last = it.qty <= (kg ? 0.5 : 1);
-    return `<li class="item${it.key === S.lastAdded ? ' added' : ''}${itemClass(l)}" data-i="${i}">
+    const m = S.meta[it.key] || {}, units = ProduceQty.inUnits(it), kg = m.is_weighted || units, l = lineAt(c, it.key), last = units ? it.unit_count <= 1 : it.qty <= (kg ? 0.1 : 1);
+    return `<li class="item${kg ? ' weighted-item' : ''}${it.key === S.lastAdded ? ' added' : ''}${itemClass(l)}" data-i="${i}">
       <span class="lc-thumb">${PH}${photo(m)}</span>
       <span class="item-name" dir="auto">${esc(it.name || m.name || it.key)}</span>
-      <span class="item-meta">${itemNote(it, c, l)}</span>
+      <span class="item-meta">${units ? `<span class="weight-estimate">≈ ${fmtQty(it.qty, true)}</span> ` : ''}${itemNote(it, c, l)} ${weightControls(it, kg)}</span>
       <span class="stepper">
         <button type="button" data-step="-1" aria-label="${last ? t('Remove') : t('One less')}">${last ? SVG.trash : '−'}</button>
-        <input type="number" inputmode="decimal" min="0" step="${kg ? 0.5 : 1}" value="${it.qty}" aria-label="${t('Quantity')}">${kg ? `<span class="unit">${t('kg')}</span>` : ''}
+        <input type="number" inputmode="decimal" min="0" step="${units || !kg ? 1 : 0.001}" value="${units ? it.unit_count : it.qty}" aria-label="${t('Quantity')}">${kg ? `<span class="unit">${units ? t('pcs') : t('kg')}</span>` : ''}
         <button type="button" data-step="1" aria-label="${t('One more')}">+</button>
       </span>
       <span class="lc-price num">${itemPrice(it, l)}</span>
@@ -228,7 +237,7 @@ function renderBasket() {
   S.lastAdded = null;
   if (keep) {
     const el = $(`#drawer-items .item[data-i="${keep.i}"] ${keep.sel}`);
-    if (el) { if (keep.val != null) el.value = keep.val; el.focus(); }
+    if (el) { if (keep.val != null && !el.closest('.weighted-item')) el.value = keep.val; el.focus(); }
   }
   if (added && wide()) added.scrollIntoView({ block: 'nearest' });
   $('#drawer-items').hidden = !items.length;
@@ -353,7 +362,11 @@ function setQty(i, q) {
   const it = S.cart.items[i];
   if (!it || !Number.isFinite(q)) return renderBasket();
   if (q <= 0) return removeAt(i);
-  it.qty = Math.max(S.meta[it.key]?.is_weighted ? 0.5 : 1, Math.round(q * 100) / 100);
+  if (ProduceQty.inUnits(it)) {
+    if (!ProduceQty.set(it, Math.round(q), it.unit_grams)) return renderBasket();
+  } else {
+    it.qty = Math.min(999, Math.max(S.meta[it.key]?.is_weighted ? 0.01 : 1, S.meta[it.key]?.is_weighted ? ProduceQty.roundKg(q) : Math.round(q)));
+  }
   changed();
 }
 
@@ -366,8 +379,21 @@ function removeAt(i) {
 
 $('#drawer-items').addEventListener('click', e => {
   const li = e.target.closest('.item'), step = e.target.closest('[data-step]'), dq = e.target.closest('[data-dealqty]');
-  if (li && step) stepCart(S.cart.items[+li.dataset.i].key, +step.dataset.step);
-  if (li && dq) setQty(+li.dataset.i, +dq.dataset.dealqty);  // "2 for ₪55": buy the deal's quantity
+  if (li && step) return stepCart(S.cart.items[+li.dataset.i].key, +step.dataset.step);
+  if (li && dq) { const it = S.cart.items[+li.dataset.i]; ProduceQty.asKg(it); return setQty(+li.dataset.i, +dq.dataset.dealqty); }  // deal thresholds are canonical kg or item quantity
+  if (!li) return;
+  const it = S.cart.items[+li.dataset.i];
+  if (e.target.closest('[data-weight-kg]')) { ProduceQty.asKg(it); changed(); }
+  if (e.target.closest('[data-weight-units], [data-weight-grams]')) {
+    const wasUnits = ProduceQty.inUnits(it);
+    const suggestion = wasUnits ? it.unit_grams : ProduceQty.grams(S.meta[it.key]);
+    const raw = prompt(t('Estimated grams per unit (10–20000)'), suggestion == null ? '' : String(suggestion));
+    if (raw == null) return;
+    const g = Number(raw);
+    const count = wasUnits ? it.unit_count : Math.max(1, Math.round(it.qty * 1000 / g));
+    if (!ProduceQty.set(it, count, g)) return toast(t('Invalid estimated weight'), null, null, 'error');
+    changed();
+  }
 });
 $('#drawer-items').addEventListener('change', e => {
   if (e.target.matches('input')) setQty(+e.target.closest('.item').dataset.i, parseFloat(e.target.value));
@@ -464,8 +490,19 @@ function addToCart(h, qty = 1, quiet = false, from = null) {
   S.meta[h.key] = { ...S.meta[h.key], name: h.name, manufacturer: h.manufacturer, is_weighted: kg,
                     min: h.min_price, max: h.max_price, stores: h.store_count, img: h.img || S.meta[h.key]?.img };
   const ex = S.cart.items.find(i => i.key === h.key);
-  if (ex) ex.qty = Math.round((ex.qty + qty) * 100) / 100;
-  else S.cart.items.push({ key: h.key, qty, name: h.name });
+  const grams = kg && qty === 1 ? ProduceQty.grams(h) : null;
+  if (ex) {
+    if (ProduceQty.inUnits(ex) && qty === 1) {
+      if (!ProduceQty.set(ex, ex.unit_count + 1, ex.unit_grams)) return;
+    } else {
+      ProduceQty.asKg(ex);
+      ex.qty = Math.min(999, ProduceQty.roundKg(ex.qty + (grams ? grams / 1000 : qty)));
+    }
+  } else {
+    const it = { key: h.key, qty, name: h.name };
+    if (grams) ProduceQty.set(it, 1, grams);
+    S.cart.items.push(it);
+  }
   S.lastAdded = h.key;
   changed();
   for (const b of [$('#basket-btn'), $('#cart-bar')]) { b.classList.remove('bump'); void b.offsetWidth; b.classList.add('bump'); }
@@ -475,11 +512,12 @@ function addToCart(h, qty = 1, quiet = false, from = null) {
 function stepCart(key, d) {
   const i = S.cart.items.findIndex(x => x.key === key);
   if (i < 0) return;
-  const it = S.cart.items[i], step = S.meta[key]?.is_weighted ? 0.5 : 1;
-  const q = Math.round((it.qty + d * step) * 100) / 100;
+  const it = S.cart.items[i], units = ProduceQty.inUnits(it), step = S.meta[key]?.is_weighted ? 0.1 : 1;
   haptic('tap');
-  if (q < step - 1e-9) removeAt(i);
-  else { it.qty = q; changed(); }
+  if (units) return setQty(i, it.unit_count + d);
+  const q = ProduceQty.roundKg(it.qty + d * step);
+  if (q <= 0) removeAt(i);
+  else setQty(i, q);
 }
 function showCart() {
   if (wide()) { const c = $('#cart'); c.classList.remove('flash'); void c.offsetWidth; c.classList.add('flash'); return; }
@@ -560,7 +598,7 @@ const saveBadge = d => `<span class="c-badge"><bdi dir="ltr">${Math.round(d.save
 function qtyCtl(h, deal) {
   const it = S.cart.items.find(i => i.key === h.key);
   return it
-    ? `<span class="qty-ctl" data-ckey="${esc(h.key)}"><button type="button" data-cstep="-1" aria-label="${t('One less')}">−</button><span class="num">${fmtQty(it.qty, h.is_weighted)}</span><button type="button" data-cstep="1" aria-label="${t('One more')}">+</button></span>`
+    ? `<span class="qty-ctl" data-ckey="${esc(h.key)}"><button type="button" data-cstep="-1" aria-label="${t('One less')}">−</button><span class="num">${ProduceQty.inUnits(it) ? unitsText(it) : fmtQty(it.qty, h.is_weighted)}</span><button type="button" data-cstep="1" aria-label="${t('One more')}">+</button></span>`
     : addBtn(h.key, deal && deal.min_qty > 1 ? deal.min_qty : 1);
 }
 const perText = u => u ? `${money(u.v)} / ${sizeText(u.per)}` : '';
@@ -1995,19 +2033,19 @@ function lineRow(l) {
   const chips = (l.promo ? ` <span class="chip promo" dir="auto">${esc(l.promo.description || t('Promotion'))}</span>`
       + (l.promo.club ? ` <span class="chip">${t('Club')}</span>` : '') + (l.promo.credit ? ' <span class="chip">אשראי</span>' : '') : '')
     + (l.deals_more?.length ? ' ' + dealsMore(l) : '') + (l.deals_not_counted?.length ? ' ' + notCounted(l) : '');
-  return `<tr><td class="l-name">${name}<small>${fmtQty(l.qty, kg)} × ${money(l.price)}${chips}</small>${shelf ? `<small class="shelf">${shelf}</small>` : ''}</td>
-    <td class="l-cost${l.promo ? ' promo' : ''}">${l.promo ? `<s>${money(l.full)}</s>` : ''}${money(l.cost)}</td></tr>`;
+  return `<tr><td class="l-name">${name}<small>${esc(it ? cartQtyText(it, kg) : fmtQty(l.qty, kg))} × ${money(l.price)}${chips}</small>${shelf ? `<small class="shelf">${shelf}</small>` : ''}</td>
+    <td class="l-cost${l.promo ? ' promo' : ''}">${l.promo ? `<s>${money(l.full)}</s>` : ''}${it && ProduceQty.inUnits(it) ? estimateMoney(l.cost) : money(l.cost)}</td></tr>`;
 }
 // produce: never in a total; this store's own item, or items with the same name, for you to judge
 function ncRow(l) {
   const it = S.cart.items.find(i => i.key === l.key), m = S.meta[l.key] || {}, kg = m.is_weighted, u = kg ? perKg() : '';
   const name = `<span dir="auto">${esc(it?.name || m.name || l.key)}</span>`, qty = it?.qty ?? l.qty ?? 1;
   if (l.own && l.price != null)
-    return `<tr><td class="l-name">${name}<small>${fmtQty(qty, kg)} × ${money(l.price)}${l.shelf_name ? ` · ${bdi(l.shelf_name)}` : ''}</small></td>
-      <td class="l-cost">${money(l.price * qty)}</td></tr>`;
+    return `<tr><td class="l-name">${name}<small>${esc(it ? cartQtyText(it, kg) : fmtQty(qty, kg))} × ${money(l.price)}${l.shelf_name ? ` · ${bdi(l.shelf_name)}` : ''}</small></td>
+      <td class="l-cost">${it && ProduceQty.inUnits(it) ? estimateMoney(l.price * qty) : money(l.price * qty)}</td></tr>`;
   if (l.similar?.length)
-    return `<tr><td class="l-name">${name}${l.similar.map(x => `<small>${t('Similar')}: ${bdi(x.name)} ${money(x.price)}${u}</small>`).join('')}</td>
-      <td class="l-cost">${money(l.similar[0].price * qty)}</td></tr>`;
+    return `<tr><td class="l-name">${name}${it && ProduceQty.inUnits(it) ? `<small>${esc(cartQtyText(it, kg))}</small>` : ''}${l.similar.map(x => `<small>${t('Similar')}: ${bdi(x.name)} ${money(x.price)}${u}</small>`).join('')}</td>
+      <td class="l-cost">${it && ProduceQty.inUnits(it) ? estimateMoney(l.similar[0].price * qty) : money(l.similar[0].price * qty)}</td></tr>`;
   return `<tr class="missing"><td class="l-name">${name}<small>${t('Not sold here')}</small></td><td class="l-cost">—</td></tr>`;
 }
 function linesTable(ls) {
@@ -2116,6 +2154,13 @@ function groupHTML(list, hero, open, label) {
         <div class="ranked">${more.map(c => row(c, hero)).join('')}</div></details>` : '');
 }
 
+function estimatedBasketHTML(r) {
+  if (!S.cart.items.some(ProduceQty.inUnits) || delivery()) return '';
+  const branches = (r.branches || []).filter(b => Number.isFinite(b.estimated_total)).sort((a,b) => a.estimated_total - b.estimated_total);
+  const heading = `<h3>${t('Estimated whole basket')}</h3><p class="note">${t('Approximate weights and similar produce; confirmed ranking is unchanged.')}</p>`;
+  if (!branches.length) return `<section class="estimate-basket">${heading}<p>${t('No branch has an estimate for every item.')}</p></section>`;
+  return `<section class="estimate-basket">${heading}<ol>${branches.slice(0, 10).map(b => `<li><span>${esc(cn(b.chain))} · ${bdi(storeName(b))}</span><strong>${estimateMoney(b.estimated_total)}</strong></li>`).join('')}</ol></section>`;
+}
 function renderResults(loading) {
   const el = $('#results'), st = S.status;
   updateTotals();
@@ -2150,7 +2195,7 @@ function renderResults(loading) {
   const where = delivery() ? plural(chains.length, 'online shop')
     : `${plural(branches, 'branch')} · ${plural(chains.length, 'chain')}`;
   if (!n) {  // only produce: nothing to rank; each store's own items, not compared
-    el.innerHTML = `<p class="co-sum">${where}</p><div class="group-label">${t('Not compared')}</div>
+    el.innerHTML = estimatedBasketHTML(S.result) + `<p class="co-sum">${where}</p><div class="group-label">${t('Not compared')}</div>
       <div class="ranked">${chains.map(c => row(c, null)).join('')}</div>` + staleHTML();
     fillDrive();
     return;
@@ -2161,7 +2206,7 @@ function renderResults(loading) {
   const hero = done[0] || partial[0];
   const noneHTML = none.length ? `<details class="pricier"${hero ? '' : ' open'}><summary>${t('Not counted')} (${none.length})</summary>
       <div class="ranked">${none.map(c => row(c, null)).join('')}</div></details>` : '';
-  el.innerHTML = sum + (hero ? winner(hero) : '')
+  el.innerHTML = estimatedBasketHTML(S.result) + sum + (hero ? winner(hero) : '')
     + groupHTML(done.filter(c => c !== hero), hero, t('Next cheapest'), t('More expensive stores'))
     + (done.length
       ? (partial.length ? `<details class="pricier"><summary>${t('Missing some products')} (${partial.length})</summary>
@@ -2355,16 +2400,16 @@ function renderSbs() {
     const have = ls.filter(l => l?.status === 'ok').map(l => l.cost), lo = have.length ? Math.min(...have) : null;
     const differ = have.length > 1 && Math.max(...have) - lo > 0.005;
     if (!produce) { if (lo == null) everywhere = false; else split += lo; }
-    return `<tr${produce ? ' class="unconfirmed"' : ''}><th scope="row"><div class="sb-prod"><span class="sb-thumb">${PH}${photo(m)}</span><span class="sb-name" dir="auto">${esc(it.name || m.name || it.key)}</span><small>${fmtQty(it.qty, m.is_weighted)}${m.is_weighted ? '' : ' ×'}${produce ? ` · ${t('Not compared')}` : ''}</small></div></th>${ls.map((l, j) => {
+    return `<tr${produce ? ' class="unconfirmed"' : ''}><th scope="row"><div class="sb-prod"><span class="sb-thumb">${PH}${photo(m)}</span><span class="sb-name" dir="auto">${esc(it.name || m.name || it.key)}</span><small>${esc(cartQtyText(it, m.is_weighted))}${m.is_weighted ? '' : ' ×'}${produce ? ` · ${t('Not compared')}` : ''}</small></div></th>${ls.map((l, j) => {
       if (!l || l.status === 'missing') return `<td class="n miss">—<small>${t('not sold here')}</small></td>`;
       if (l.status === 'not_compared') {
         const p = ncPick(l);
-        return p ? `<td class="n unc">${money(p.price * it.qty)}<small>${l.own ? '' : t('Similar') + ' · '}${bdi(p.name || '')}</small></td>` : `<td class="n miss">—<small>${t('not sold here')}</small></td>`;
+        return p ? `<td class="n unc">${ProduceQty.inUnits(it) ? estimateMoney(p.price * it.qty) : money(p.price * it.qty)}<small>${l.own ? '' : t('Similar') + ' · '}${bdi(p.name || '')}</small></td>` : `<td class="n miss">—<small>${t('not sold here')}</small></td>`;
       }
       if (l.status === 'unconfirmed') return `<td class="n unc">${money(l.full ?? l.price * it.qty)}<small>${unconfText(l)} · ${t('Not counted')}</small></td>`;
       const best = differ && l.cost - lo < 0.005;
       if (best) wins[j]++;
-      return `<td class="n${best ? ' best' : ''}">${money(l.cost)}${moveTag(cols[j], l)}${l.promo ? `<small class="promo" dir="auto">${esc(l.promo.description || t('deal'))}</small>` : ''}${l.deals_more?.length ? `<small class="more">${l.deals_more.map(dealMoreText).join(' · ')}</small>` : ''}${l.deals_not_counted?.length ? `<small title="${esc(l.deals_not_counted.join(' · '))}">${t('Deal not counted')}</small>` : ''}</td>`;
+      return `<td class="n${best ? ' best' : ''}">${ProduceQty.inUnits(it) ? estimateMoney(l.cost) : money(l.cost)}${moveTag(cols[j], l)}${l.promo ? `<small class="promo" dir="auto">${esc(l.promo.description || t('deal'))}</small>` : ''}${l.deals_more?.length ? `<small class="more">${l.deals_more.map(dealMoreText).join(' · ')}</small>` : ''}${l.deals_not_counted?.length ? `<small title="${esc(l.deals_not_counted.join(' · '))}">${t('Deal not counted')}</small>` : ''}</td>`;
     }).join('')}</tr>`;
   }).join('');
   const doneCols = cols.filter(full), low = doneCols.length ? Math.min(...doneCols.map(paid)) : null;

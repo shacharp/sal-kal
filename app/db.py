@@ -124,6 +124,14 @@ def connect(path=None):
     con.execute("ATTACH DATABASE ? AS u", (user,))
     con.executescript(SCHEMA + USER_SCHEMA)
     _migrate(con)
+    # Add after copying legacy cart tables, which contain only the original five columns.
+    for col in ("unit_count", "unit_grams"):
+        if col not in {r[1] for r in con.execute("PRAGMA u.table_info(cart_items)")}:
+            try:
+                con.execute(f"ALTER TABLE u.cart_items ADD COLUMN {col} INTEGER")
+            except sqlite3.OperationalError:
+                if col not in {r[1] for r in con.execute("PRAGMA u.table_info(cart_items)")}:
+                    raise
     return con
 
 
@@ -152,7 +160,10 @@ def _migrate(con):
     with con:
         for t in old:
             if not con.execute(f"SELECT 1 FROM u.{t} LIMIT 1").fetchone():
-                con.execute(f"INSERT INTO u.{t} SELECT * FROM main.{t}")
+                if t == "cart_items":
+                    con.execute("INSERT INTO u.cart_items(cart_id,key,qty,name,position) SELECT cart_id,key,qty,name,position FROM main.cart_items")
+                else:
+                    con.execute(f"INSERT INTO u.{t} SELECT * FROM main.{t}")
             con.execute(f"DROP TABLE main.{t}")
 
 

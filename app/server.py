@@ -2023,7 +2023,16 @@ def _items(raw, n):
             except (TypeError, ValueError):
                 continue
             if q == q:  # not NaN
-                out.append({**i, "qty": max(0.01, min(999.0, q))})
+                item = {**i, "qty": max(0.01, min(999.0, q))}
+                count, grams = i.get("unit_count"), i.get("unit_grams")
+                if (type(count) is int and type(grams) is int and 1 <= count <= 999
+                        and 10 <= grams <= 20000 and count * grams <= 999000
+                        and abs(q - count * grams / 1000) < 1e-6):
+                    item.update(unit_count=count, unit_grams=grams)
+                else:
+                    item.pop("unit_count", None)
+                    item.pop("unit_grams", None)
+                out.append(item)
     return out
 
 
@@ -2315,8 +2324,8 @@ def _write_items(c, cid, items):
         part = unnamed[k:k + 500]
         named.update(c.execute(f"SELECT key, name FROM products WHERE key IN ({','.join('?' * len(part))})", part).fetchall())
     c.execute("DELETE FROM cart_items WHERE cart_id=?", (cid,))
-    c.executemany("INSERT OR REPLACE INTO cart_items(cart_id, key, qty, name, position) VALUES(?,?,?,?,?)",
-                  [(cid, i["key"], i["qty"], str(i.get("name") or named.get(i["key"]) or "")[:200], n)
+    c.executemany("INSERT OR REPLACE INTO cart_items(cart_id, key, qty, name, position, unit_count, unit_grams) VALUES(?,?,?,?,?,?,?)",
+                  [(cid, i["key"], i["qty"], str(i.get("name") or named.get(i["key"]) or "")[:200], n, i.get("unit_count"), i.get("unit_grams"))
                    for n, i in enumerate(items)])
 
 

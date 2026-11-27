@@ -278,6 +278,8 @@ def compare(con, items, prefs=None, now_int=None, overrides=None, way=None):
     checked_to = int(get_setting(con, "confirmed_through", 0) or 0)
 
     products = {r["key"]: dict(r) for r in con.execute(f"SELECT * FROM products WHERE key IN ({ph(keys)})", keys)}
+    unit_estimates = {i["key"] for i in items if i.get("unit_count") and i.get("unit_grams")
+                      and (products.get(i["key"]) or {}).get("is_weighted")}
     compared = [k for k in keys if comparable(k)]
     cset = set(compared)
     produce = [k for k in keys if k not in cset]
@@ -317,8 +319,8 @@ def compare(con, items, prefs=None, now_int=None, overrides=None, way=None):
     alias_keys = list(dict.fromkeys(a for v in aliases.values() for a in v if a not in qty and a not in products))
     for i in range(0, len(alias_keys), 500):
         part = alias_keys[i:i + 500]
-        for r in con.execute(f"SELECT key, name FROM products WHERE key IN ({ph(part)})", part):
-            products.setdefault(r[0], {"key": r[0], "name": r[1]})
+        for r in con.execute(f"SELECT key, name, is_weighted FROM products WHERE key IN ({ph(part)})", part):
+            products.setdefault(r[0], {"key": r[0], "name": r[1], "is_weighted": r[2]})
     lookup = list(dict.fromkeys(compared + [k for k in produce if ":" in k] + own_keys
                                 + [a for v in aliases.values() for a in v]))
 
@@ -446,7 +448,7 @@ def compare(con, items, prefs=None, now_int=None, overrides=None, way=None):
             if k not in cset:
                 ok_key = own[k].get(chain)
                 p = prices[sk].get(ok_key) if ok_key else None
-                ok_own = p is not None and trusted(ok_key)
+                ok_own = p is not None and trusted(ok_key) and (k not in unit_estimates or (products.get(ok_key) or {}).get("is_weighted"))
                 line = {"key": k, "qty": q, "status": "not_compared", "own": ok_own, "similar": []}
                 if ok_own:
                     line.update(price=p, full=round(p * q, 2), code=_code(ok_key),
@@ -454,9 +456,14 @@ def compare(con, items, prefs=None, now_int=None, overrides=None, way=None):
                     if ok_key != k:
                         line["own_key"] = ok_key
                 else:
-                    sim = sorted((prices[sk][a], a) for a in aliases[k] if a in prices[sk] and trusted(a))
+                    sim = sorted((prices[sk][a], a) for a in aliases[k] if a in prices[sk] and trusted(a)
+                                 and (k not in unit_estimates or (products.get(a) or {}).get("is_weighted")))
                     line["similar"] = [{"key": a, "name": (products.get(a) or {}).get("name"), "price": pr}
                                        for pr, a in sim[:3]]
+                if k in unit_estimates:
+                    estimate = line.get("price") if line["own"] else (line["similar"][0]["price"] if line["similar"] else None)
+                    if estimate is not None:
+                        line["estimated_cost"] = round(estimate * q, 2)
                 lines.append(line)
                 continue
             p = prices[sk].get(k)
@@ -502,7 +509,12 @@ def compare(con, items, prefs=None, now_int=None, overrides=None, way=None):
         benefit["public_credit_benefits"] = credit_sources.for_basket(public_benefits, chain,
             personal.profile(prefs, chain), lines, products, complete and not produce)
         benefit["possible_product_saving"] = personal.money(sum(l.get("possible_stack_saving", 0) for l in lines))
-        return {"total": personal.money(total - benefit["personal_discount"]), "covered": covered,
+        confirmed = personal.money(total - benefit["personal_discount"])
+        # Only complete estimates are eligible for the separate approximate basket list.
+        # Never apply uncertain produce prices to verified benefit thresholds or confirmed totals.
+        approximate = (round(confirmed + sum(l.get("estimated_cost", 0) for l in lines), 2)
+                       if unit_estimates and all(l["status"] == "ok" or "estimated_cost" in l for l in lines) else None)
+        return {"total": confirmed, "estimated_total": approximate, "covered": covered,
                 "missing": missing, "complete": complete, "lines": lines, **benefit}
 
     names = {r["chain_id"]: r["name_he"] for r in con.execute("SELECT chain_id, name_he FROM chains")}
@@ -656,7 +668,7 @@ def compare(con, items, prefs=None, now_int=None, overrides=None, way=None):
     branches = [{"chain_id": e["chain_id"], "chain": chain_name(e["chain_id"], names.get(e["chain_id"])),
                  "store_id": e["store_id"], "name": e["name"], "city": e["city"], "distance_km": e["distance_km"],
                  "lat": e["lat"], "lon": e["lon"], "precision": e["precision"], "brand": e["brand"],
-                 "total": e["total"], "covered": e["covered"],
+                 "total": e["total"], "estimated_total": e.get("estimated_total"), "covered": e["covered"],
                  "missing": len(e["missing"]), "complete": e["complete"], "last_price_ts": e["last_price_ts"],
                  **({"off_km": e.get("off_km"), "at_km": e.get("at_km")} if way is not None else {})}
                 for e in every]
@@ -686,7 +698,7 @@ def _within(price, median):
 def _slim(e):
     out = {k: e.get(k) for k in ("chain_id", "store_id", "name", "address", "city", "store_type", "total",
                                  "covered", "missing", "complete", "last_price_ts", "distance_km", "lat", "lon",
-                                 "precision", "brand", "subtotal_before_benefits", "personal_discount", "possible_extra_saving", "possible_product_saving", "personal_benefit", "public_credit_benefits")}
+                                 "precision", "brand", "estimated_total", "subtotal_before_benefits", "personal_discount", "possible_extra_saving", "possible_product_saving", "personal_benefit", "public_credit_benefits")}
     if "at_km" in e:  # on my way
         out.update(off_km=e["off_km"], at_km=e["at_km"])
     return out
@@ -694,5 +706,5 @@ def _slim(e):
 
 # ---------------------------------------------------------------- carts
 def cart_items(con, cart_id):
-    return [dict(r) for r in con.execute(
-        "SELECT key, qty, name FROM cart_items WHERE cart_id=? ORDER BY position, rowid", (cart_id,))]
+    return [{k: v for k, v in dict(r).items() if k not in ("unit_count", "unit_grams") or v is not None}
+            for r in con.execute("SELECT key, qty, name, unit_count, unit_grams FROM cart_items WHERE cart_id=? ORDER BY position, rowid", (cart_id,))]

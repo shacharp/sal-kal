@@ -29,6 +29,11 @@ const HE = {
   // ---- units and counts
   '{n} m': '{n} מ׳', '{n} km': '{n} ק״מ', 'km': 'ק״מ', 'm': 'מ׳', '+{n} km': '+{n} ק״מ', '+{n} min': '+{n} דק׳', 'kg': 'ק״ג', '{n} kg': '{n} ק״ג',
   'Any': 'כל', 'distance': 'מרחק',
+  '{n} units': '{n} יח׳', 'pcs': 'יח׳', '{n} g/unit': '{n} גרם/יח׳', 'Use kg': 'לפי ק״ג', 'Use units': 'לפי יחידות',
+  'Change estimated grams per unit': 'שינוי משקל משוער ליחידה', 'Estimated grams per unit (10–20000)': 'משקל משוער ליחידה בגרמים (10–20000)',
+  'Invalid estimated weight': 'משקל או כמות לא תקינים', 'Estimated whole basket': 'השוואת סל משוערת כולל תוצרת לפי יחידות',
+  'Approximate weights and similar produce; confirmed ranking is unchanged.': 'הערכה לפי משקל משוער ומוצרים דומים; הדירוג המאומת לא השתנה. הטבות התלויות בסכום הסל עשויות להשתנות.',
+  'No branch has an estimate for every item.': 'אין סניף עם הערכת מחיר לכל פריטי הסל.',
   // ---- brand and header
   'Sal-Kal': 'סל קל', 'Sal-Kal — home': 'סל קל — דף הבית', 'Cart': 'סל', 'Your account': 'החשבון שלך',
   'Price Watch': 'מעקב מחירים',

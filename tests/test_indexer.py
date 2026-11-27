@@ -229,7 +229,7 @@ c.execute("INSERT INTO price_history VALUES(?, 'A', 20261105, 2.9, 3.5, 2)", (G,
 c.execute("INSERT INTO price_last VALUES(?, 'A', 2.9, 3.5, 20261105)", (G,))
 c.execute("INSERT INTO products_fts(key, name, manufacturer, code) VALUES(?, 'שום יבש', '', ?)", (G, G))
 c.execute("INSERT INTO u.carts(id, name) VALUES(1, 'בית')")
-c.execute("INSERT INTO u.cart_items VALUES(1, ?, 1, 'שום', 0)", (G,))
+c.execute("INSERT INTO u.cart_items(cart_id,key,qty,name,position) VALUES(1, ?, 1, 'שום', 0)", (G,))
 c.commit()
 assert ix.rekey(c) == 1
 q = lambda sql, *a: c.execute(sql, a).fetchall()  # noqa: E731
