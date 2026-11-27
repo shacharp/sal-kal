@@ -254,14 +254,16 @@
     <p class="sheet-note">סמן חברות וכרטיסי אשראי לפי רשת. ללא סימון אין זכאות. אין להזין מספר כרטיס. מבצעי אשראי מהמאגר נספרים כאשר שם הכרטיס מפורש ומזוהה או כאשר מזהה המועדון אומת, ובכפוף לתנאי המבצע.</p>
     <p class="sheet-note">הנחות ידניות: הזן רק הטבה לכל המוצרים בסל לאחר שבדקת תנאים, סכום מינימום, תוקף, כפל ומגבלות. הטבה לא ודאית תוצג בנפרד. הטבות ציבוריות נאספות אוטומטית ממקורות נתמכים; אם לא ניתן לאמת את כל התנאים הן מוצגות בנפרד.</p>
     <details class="personal-chain" open><summary>מקורות הטבות אשראי אוטומטיים</summary>
-      <p class="sheet-note">רענון יומי כשהיישום המקומי פועל. קישורים למקורות, שיעורי הנחה שזוהו וסטטוס איסוף. צבירה אינה הנחה בקופה.</p>
+      <p class="sheet-note">רענון רק ביוזמתך, באמצעות כפתור עדכן או רענן הטבות ציבוריות. קישורים למקורות, שיעורי הנחה שזוהו וסטטוס איסוף. צבירה אינה הנחה בקופה.</p>
       <button class="ghost" type="button" id="personal-refresh">רענן הטבות ציבוריות</button>
       <div id="personal-sources" aria-live="polite"></div>
     </details>
+    <h3>מועדוני לקוחות, כרטיסים והנחות לפי רשת</h3>
+    <p class="sheet-note">פתח את הרשת הרצויה וסמן חברות או אשראי. ההגדרות חלות על כל הסלים.</p>
     <input id="personal-filter" type="search" placeholder="חיפוש רשת" aria-label="חיפוש רשת">
     <div id="personal-rows"></div>
     <p id="personal-error" role="alert"></p>
-    <button class="primary" id="personal-save" type="button">שמור והפעל השוואה</button>
+    <button class="primary" id="personal-save" type="button">שמור הגדרות</button>
   </div>
 </dialog>
 
@@ -286,6 +288,15 @@
   </div>
 </dialog>
 
+<dialog id="local-watch" class="sheet wide">
+  <div class="sheet-inner" dir="rtl">
+    <header class="sheet-head"><h2>מעקב מחירים אישי</h2><button class="ghost" type="button" id="watch-close">סגור</button></header>
+    <p class="sheet-note">המחירים מבוססים על העדכון הידני האחרון. אין הורדת מחירים ברקע. מחירי יעד מתייחסים למחיר מדף בלבד, ללא הטבות סל.</p>
+    <form id="watch-search" class="loc-search"><input id="watch-query" type="search" maxlength="200" required placeholder="חיפוש מוצר או ברקוד" aria-label="חיפוש מוצר"><button class="primary" type="submit">חפש להוספה</button></form>
+    <div id="watch-results"></div><p id="watch-message" role="status"></p>
+    <p id="watch-scope" class="sheet-note"></p><div id="watch-list"></div>
+  </div>
+</dialog>
 <dialog id="install" class="sheet narrow">
   <div class="sheet-inner">
     <div class="sheet-grab" aria-hidden="true"></div>
@@ -304,6 +315,7 @@
 <script src="/static/ux.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/personal.js"></script>
+<script src="/static/local-watch.js"></script>
 <script src="/static/account.js"></script>
 <script src="/static/pwa.js"></script>
 </body>

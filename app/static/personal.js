@@ -77,7 +77,7 @@
     try{
       const saved=Object.fromEntries(Object.entries(draft).filter(([,p])=>p.club||p.credit||p.rules.length||p.stack_pairs.length));
       await api('/api/settings',{method:'PUT',body:{prefs:{personal:saved,club:false}}});
-      const s=await api('/api/settings');Object.assign(S.prefs,s.prefs);applyPrefsUI();lists.clear();S.result=null;S.sel=null;S.trip=null;compareNow();if(document.body.dataset.view==='home')dealRows();dlg.close();
+      const s=await api('/api/settings');Object.assign(S.prefs,s.prefs);applyPrefsUI();lists.clear();S.result=null;S.sel=null;S.trip=null;if(document.body.dataset.view==='basket')compareNow();else if(document.body.dataset.view==='home')dealRows();else if(document.body.dataset.view==='product' && S.product)openProduct(S.product.p.key);else if(document.body.dataset.view==='browse')openBrowse();dlg.close();
     }catch(e){err.textContent='השמירה נכשלה. בדוק מזהים, תאריכים וערכי הנחות.';}finally{b.disabled=false;}
   };
 })();

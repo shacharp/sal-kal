@@ -78,6 +78,7 @@
     }
     if(wasActive && !active && p.finished && p.finished!==previousFinished && !p.error && s.phase==='ready') {
       last.textContent+=' · '+t('לרענון התצוגה לחץ F5','Press F5 to refresh the view');
+      document.dispatchEvent(new Event('sal-local-update-finished'));
     }
     if(p.finished)previousFinished=p.finished;
     wasActive=active;

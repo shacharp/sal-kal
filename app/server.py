@@ -361,6 +361,7 @@ def _page(name):
         if private_policy.enabled():
             page = page.replace('/static/usage.js', '/static/usage-private.js')
         if os.environ.get("SAL_LOCAL") == "1":
+            page = page.replace('<body class="booting">', '<body class="booting" data-local-personal="1">', 1)
             page = page.replace('</head>', '<link rel="stylesheet" href="/static/local-control.css"></head>', 1)
             page = page.replace('</body>', '<script src="/static/local-control.js"></script></body>', 1)
         def stamp(mt):
@@ -463,6 +464,8 @@ def _board_page(name, request):
 
 @app.get("/prices")
 def prices_first(request: Request):
+    if private_policy.enabled():
+        return RedirectResponse("/#/watch", status_code=303, headers={"Cache-Control": "no-store"})
     return _board_page("p1.html.gz", request)
 
 
@@ -904,13 +907,13 @@ def _pack(d):
     return d["size"] if q <= 0 or any(abs(n - q * f) <= 0.01 * n + 0.5 for f in (1, 1000)) else None
 
 
-def _enrich(c, items):
+def _enrich(c, items, near=None):
     """Adds to each product card, from confirmed shelf prices now (current store files, checked by the indexer, no
     outliers, no chain that names the barcode differently or not at all): `near` = the cheapest at a branch near you
     (chain + distance; the nearest of equally cheap ones), `min_price` / `max_price` = the range at every store
     (stats stored by the indexer can be out of date), `pack` = its size and `per` = its price per 100 g / litre.
     A chain's own item (produce, deli) is priced only at that chain, under its own code."""
-    near = _near_stores(c) or {}
+    near = (_near_stores(c) or {}) if near is None else near
     keys = [d["key"] for d in items if ":" in d["key"] or comparable(d["key"])]
     if keys:
         names = {r[0]: r[1] for r in c.execute("SELECT chain_id, name_he FROM chains")}
@@ -1715,6 +1718,83 @@ def product_history(key: str):
             by_name[s["chain"]] = s
     out["chains"] = list(by_name.values())
     return out
+
+
+WATCH_LIMIT = 100
+
+
+def _watch_local():
+    if not private_policy.enabled():
+        raise HTTPException(404)
+    return uid()
+
+
+@app.get("/api/personal/watch")
+def watch_list():
+    user = _watch_local()
+    c = con()
+    rows = [dict(r) for r in c.execute("""SELECT w.key,w.target,w.added,p.name,p.code,p.manufacturer,
+        p.scope,p.is_weighted,p.quantity,p.unit,p.store_count FROM u.price_watch w
+        LEFT JOIN products p ON p.key=w.key WHERE w.user_id=? ORDER BY w.added DESC,w.key LIMIT ?""",
+        (user, WATCH_LIMIT))]
+    # A local, straight-line area around the saved start, even when the app is in route mode.
+    # No route/geocoder HTTP requests and no unconfirmed shelf prices.
+    p = prefs()
+    home, radius = p.get('home'), float(p.get('max_km') or 15)
+    near = {}
+    if home and rows:
+        doors = _doors(c)
+        for sk, (lat, lon) in geo.store_coords(c).items():
+            if sk in doors:
+                d = geo.km(home['lat'], home['lon'], lat, lon)
+                if d <= radius:
+                    near[sk] = round(d, 1)
+    existing = [r for r in rows if r['name'] is not None]
+    _enrich(c, existing, near=near)
+    # Only expose the confirmed nearby shelf price, never an unverified catalogue price.
+    items = [{k: r.get(k) for k in ('key','target','name','code','manufacturer','is_weighted','near')}
+             for r in rows]
+    return {'items': items, 'has_location': bool(home), 'radius': radius,
+            'scope': 'around_start', 'limit': WATCH_LIMIT}
+
+
+@app.put("/api/personal/watch")
+def watch_save(body: dict = Body(...)):
+    user = _watch_local()
+    c = con()
+    key, target = body.get('key'), body.get('target')
+    if not isinstance(key, str) or not 0 < len(key) <= 40:
+        raise HTTPException(422, 'invalid product key')
+    if not c.execute('SELECT 1 FROM products WHERE key=?', (key,)).fetchone():
+        raise HTTPException(404, 'product not found')
+    if target is not None and (type(target) not in (int,float) or not 0 < target <= 100000):
+        raise HTTPException(422, 'invalid target price')
+    # Serialise the count+insert so parallel requests cannot exceed the limit.
+    c.execute('BEGIN IMMEDIATE')
+    try:
+        exists = c.execute('SELECT 1 FROM u.price_watch WHERE user_id=? AND key=?', (user,key)).fetchone()
+        if not exists and c.execute('SELECT count(*) FROM u.price_watch WHERE user_id=?', (user,)).fetchone()[0] >= WATCH_LIMIT:
+            raise HTTPException(409, 'watch list full')
+        if not exists:
+            c.execute('INSERT INTO u.price_watch VALUES(?,?,?,?)', (user,key,target,int(time.time())))
+        elif 'target' in body:  # adding an already watched product does not clear its target
+            c.execute('UPDATE u.price_watch SET target=? WHERE user_id=? AND key=?', (target,user,key))
+        c.commit()
+    except Exception:
+        c.rollback()
+        raise
+    return {'saved': True}
+
+
+@app.delete("/api/personal/watch")
+def watch_remove(key: str):
+    user = _watch_local()
+    if not 0 < len(key) <= 40:
+        raise HTTPException(422, 'invalid product key')
+    c = con()
+    c.execute('DELETE FROM u.price_watch WHERE user_id=? AND key=?', (user,key))
+    c.commit()
+    return {'removed': True}
 
 
 def _at(points, day):

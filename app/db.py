@@ -87,6 +87,10 @@ CREATE TABLE IF NOT EXISTS u.snapshots(
   data_ts INTEGER, kind TEXT, payload TEXT);
 CREATE INDEX IF NOT EXISTS u.snapshots_cart ON snapshots(cart_id, taken_at);
 CREATE TABLE IF NOT EXISTS u.settings(key TEXT PRIMARY KEY, value TEXT);
+-- Local price watch: preferences only, no duplicate price history.
+CREATE TABLE IF NOT EXISTS u.price_watch(
+  user_id INTEGER NOT NULL, key TEXT NOT NULL, target REAL, added INTEGER NOT NULL,
+  PRIMARY KEY(user_id, key));
 -- Household branch reviews are not touched by price/store ingestion.
 CREATE TABLE IF NOT EXISTS u.branch_reviews(
   chain_id TEXT NOT NULL, store_id INTEGER NOT NULL, status TEXT NOT NULL,

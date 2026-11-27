@@ -303,6 +303,7 @@ function renderStores() {
 function pin(id) { haptic('select'); S.pin = id; S.sel = null; renderBasket(); drawPins(); renderStoreCard(true); }
 S.allBranches = local.get('branches') === 'all' || (typeof PERSONAL_PRIVATE !== 'undefined' && local.get('branches') == null);
 function setAllBranches(on) {
+  if (!on) clearBranchFocus();
   haptic('select');
   S.allBranches = on;
   local.set('branches', on ? 'all' : 'best');
@@ -313,6 +314,7 @@ function setAllBranches(on) {
 $('#all-branches').addEventListener('change', e => setAllBranches(e.target.checked));
 // a branch row: select it — its route, address and hours under the map (the map lives on checkout)
 function selectBranch(b) {
+  clearBranchFocus();
   S.sel = { chain_id: String(b.chain_id), store_id: b.store_id };
   drawPins();
   renderStores();
@@ -603,6 +605,7 @@ function card(h) {
       ${info}
     </a>
     <div class="c-foot">${price}<span class="c-ctl">${qtyCtl(h, d)}</span></div>
+    ${document.body.dataset.localPersonal ? `<button class="ghost watch-card" type="button" data-watch-add="${esc(h.key)}">+ מעקב</button>` : ''}
   </li>`;
 }
 function refreshCards() {
@@ -744,7 +747,7 @@ function markRail() {
 const brText = (he, en) => L() === 'he' ? he : en;
 const brPrice = p => ({fresh: brText('מחירים עדכניים','Fresh prices'), stale: brText('מחירים ישנים','Stale prices'), none: brText('ללא מחירים','No prices')})[p] || '';
 const brPrecision = p => ({manual: brText('מיקום ידני','Manual location'), exact: brText('מיקום מדויק','Exact location'), town: brText('מיקום משוער (עיר)','Approximate (town)'), missing: brText('מיקום לא ידוע','Unknown location')})[p] || '';
-let branchDialog, branchPick = null, branchSeq = 0;
+let branchDialog, branchPicker = null, branchSeq = 0, branchFocus = null;
 function brDialog() {
   if (branchDialog) return branchDialog;
   const d = branchDialog = document.createElement('dialog'); d.className = 'branch-review-dialog';
@@ -769,7 +772,13 @@ function openBranchReviews(q = '', mode = 'pending') {
       for (const st of data.stores) {
         const row = document.createElement('div'); row.className = 'br-row';
         row.innerHTML = `<strong>${esc(st.name || st.chain)}</strong><div>${esc(st.chain)} · ${esc(st.brand || '')} · ${esc(st.address)} ${esc(st.city)}</div><small>${esc(st.chain_id)}/${esc(st.store_id)} · ${esc(brPrecision(st.precision))} · ${esc(brPrice(st.price_status))} · ${esc(st.kind)}${st.km != null ? ' · ' + st.km + ' km' : ''}</small>`;
-        const edit = document.createElement('button'); edit.type = 'button'; edit.textContent = brText('תיקון / אישור','Correct / confirm'); edit.onclick = () => editBranch(st, query, filter); row.append(edit); result.append(row);
+        const edit = document.createElement('button'); edit.type = 'button'; edit.textContent = brText('תיקון / אישור','Correct / confirm'); edit.onclick = () => editBranch(st, query, filter); row.append(edit);
+        if (st.kind === 'shop') {
+          const show = document.createElement('button'); show.type = 'button'; show.textContent = brText('הצג במפה','Show on map');
+          show.onclick = async () => { show.disabled = true; const message = await showReviewedBranch(st.chain_id, st.store_id).catch(() => brText('המפה לא זמינה','Map unavailable')); if (message) { row.querySelector('[role=status]').textContent = message; show.disabled = false; } };
+          const status = document.createElement('small'); status.setAttribute('role', 'status'); row.append(show, status);
+        }
+        result.append(row);
       }
     } catch { result.textContent = brText('לא ניתן לטעון סניפים','Could not load branches'); }
   };
@@ -785,31 +794,104 @@ function editBranch(st, q, mode, draft = null) {
     <form class="br-edit"><label>${brText('סיווג','Classification')}<select name="status"><option value="source">${brText('לפי המקור / מאושר','Source / confirmed')}</option><option value="shop">${brText('סניף פעיל','Physical shop')}</option><option value="closed">${brText('סגור','Closed')}</option><option value="online">${brText('חנות מקוונת','Online shop')}</option><option value="hidden">${brText('הסתר / אינו סניף','Hide / not a branch')}</option></select></label>
     <label>${brText('שם מתוקן','Corrected name')}<input name="name" maxlength="200" value="${esc(v.name)}"></label><label>${brText('כתובת מתוקנת','Corrected address')}<input name="address" maxlength="200" value="${esc(v.address)}"></label>
     <label>Latitude<input name="lat" type="number" step="any" min="29" max="34" value="${esc(v.lat ?? '')}"></label><label>Longitude<input name="lon" type="number" step="any" min="34" max="36" value="${esc(v.lon ?? '')}"></label>
-    <button type="button" data-br-pick ${!map?.loaded() ? 'disabled' : ''}>${brText('בחירת מיקום במפה','Pick location on map')}</button>
+    <button type="button" data-br-pick>${brText('בחירת מיקום במפה','Pick location on map')}</button>
     <button type="submit">${brText('שמור ואשר','Save and confirm')}</button>${st.review ? `<button type="button" data-br-reset>${brText('בטל תיקון ואישור','Reset review')}</button>` : ''}<p role="status"></p></form>`;
   const form = d.querySelector('form'); form.elements.status.value = v.status;
   const payload = () => ({status: form.elements.status.value, name: form.elements.name.value, address: form.elements.address.value, lat: form.elements.lat.value === '' ? null : +form.elements.lat.value, lon: form.elements.lon.value === '' ? null : +form.elements.lon.value});
   const path = `/api/local/branch-reviews/${encodeURIComponent(st.chain_id)}/${st.store_id}`;
   const done = async (method, body) => {
-    try { await api(path, {method, body}); openBranchReviews(q, mode); await updateMap(); compareNow(); }
-    catch { form.querySelector('[role=status]').textContent = brText('השמירה נכשלה. בדוק את השדות.','Save failed. Check fields.'); }
+    const status = form.querySelector('[role=status]');
+    const submit = form.querySelector('[type=submit]'); submit.disabled = true;
+    try { await api(path, {method, body}); }
+    catch { status.textContent = brText('השמירה נכשלה. בדוק את השדות.','Save failed. Check fields.'); submit.disabled = false; return; }
+    lists.clear(); storeCache.clear(); S.trip = null; S.sel = null; clearBranchFocus(); compareNow();
+    if (method === 'PUT') {
+      const message = await showReviewedBranch(st.chain_id, st.store_id).catch(() => brText('המפה לא זמינה','Map unavailable'));
+      if (!message) { toast(brText('הסניף נשמר והוצג במפה','Branch saved and shown on map')); return; }
+      await updateMap(); openBranchReviews(q, mode);
+      const notice = document.createElement('p'); notice.setAttribute('role', 'status');
+      notice.textContent = brText('הסניף נשמר. ', 'Branch saved. ') + message; d.querySelector('form').after(notice);
+    } else { clearBranchFocus(); openBranchReviews(q, mode); await updateMap(); }
   };
   form.onsubmit = e => { e.preventDefault(); done('PUT', payload()); };
   d.querySelector('[data-br-back]').onclick = () => openBranchReviews(q, mode);
   const reset = d.querySelector('[data-br-reset]'); if (reset) reset.onclick = () => done('DELETE');
-  d.querySelector('[data-br-pick]').onclick = () => {
-    branchPick = {st, q, mode, draft: payload()}; d.close();
-    const bar = document.createElement('div'); bar.className = 'br-pick-notice'; bar.id = 'br-pick-notice';
-    bar.textContent = brText('לחץ על מיקום הסניף במפה','Click the branch location on the map');
-    const cancel = document.createElement('button'); cancel.textContent = brText('ביטול','Cancel'); cancel.onclick = () => finishBranchPick(); bar.append(cancel); $('#map-wrap').append(bar);
-  };
+  d.querySelector('[data-br-pick]').onclick = () => openBranchPicker(st, q, mode, payload());
   if (!d.open) d.showModal();
 }
-function finishBranchPick(lat, lon) {
-  const p = branchPick; if (!p) return;
-  branchPick = null; $('#br-pick-notice')?.remove();
-  if (lat != null) { p.draft.lat = +lat.toFixed(6); p.draft.lon = +lon.toFixed(6); }
-  editBranch(p.st, p.q, p.mode, p.draft);
+// Independent, full-size map: navigation never commits a coordinate. Only explicit confirmation does.
+async function openBranchPicker(st, q, mode, draft) {
+  const d = brDialog(), state = branchPicker = { map: null };
+  ++branchSeq;
+  d.classList.add('br-picker-dialog');
+  d.innerHTML = `<header><strong>${esc(st.name || st.chain)}</strong><button type="button" data-pick-cancel>${brText('ביטול','Cancel')}</button></header>
+    <p>${brText('התקרב עם הגלגלת או +/−, הזז את המפה ולחץ על המיקום או גרור את הסמן. רק אישור יבחר את הנקודה.','Zoom with the wheel or +/−, pan the map, click a location or drag the pin. Confirm to select it.')}</p>
+    <div class="br-picker-map" data-picker-map></div><p role="status">${brText('טוען מפה…','Loading map…')}</p>
+    <footer><button type="button" data-pick-confirm disabled>${brText('אישור מיקום','Confirm location')}</button></footer>`;
+  const status = d.querySelector('[role=status]'), confirm = d.querySelector('[data-pick-confirm]');
+  const close = point => {
+    if (branchPicker !== state) return;
+    branchPicker = null; state.map?.remove(); d.oncancel = null; d.classList.remove('br-picker-dialog');
+    if (point) { draft.lat = +point.lat.toFixed(6); draft.lon = +point.lng.toFixed(6); }
+    editBranch(st, q, mode, draft);
+  };
+  d.querySelector('[data-pick-cancel]').onclick = () => close();
+  d.oncancel = e => { e.preventDefault(); close(); };
+  try {
+    await loadMapLib();
+    const style = await mapStyle();
+    if (branchPicker !== state) return;
+    // Restore street/house labels from the existing approved map style for precise selection.
+    const detailStyle = structuredClone(style);
+    for (const layer of mapBase?.layers || []) {
+      if (/housenumber/.test(layer.id) && !detailStyle.layers.some(l => l.id === layer.id)) detailStyle.layers.push(structuredClone(layer));
+    }
+    const lat = draft.lat ?? st.lat ?? S.prefs.home?.lat ?? 32.79;
+    const lon = draft.lon ?? st.lon ?? S.prefs.home?.lon ?? 35.0;
+    const picker = state.map = new maplibregl.Map({container: d.querySelector('[data-picker-map]'), style: detailStyle,
+      center: [lon, lat], zoom: draft.lat != null || ['exact','manual'].includes(st.precision) ? 17 : 14,
+      cooperativeGestures: false, dragRotate: false, pitchWithRotate: false, touchPitch: false,
+      attributionControl: {compact: true}});
+    picker.addControl(new maplibregl.NavigationControl({showCompass: false}), 'top-right');
+    const marker = new maplibregl.Marker({draggable: true, color: '#d97706'}).setLngLat([lon, lat]).addTo(picker);
+    let chosen = draft.lat != null && draft.lon != null;
+    const selected = () => {
+      const pt = marker.getLngLat(); chosen = true;
+      status.textContent = `${pt.lat.toFixed(6)}, ${pt.lng.toFixed(6)}`;
+      confirm.disabled = !(pt.lat >= 29 && pt.lat <= 34 && pt.lng >= 34 && pt.lng <= 36);
+    };
+    picker.on('click', e => { marker.setLngLat(e.lngLat); selected(); });
+    marker.on('dragend', selected);
+    picker.on('error', () => { if (!chosen) status.textContent = brText('חלק מהמפה לא נטען. ניתן לחזור להזנת קואורדינטות.','Some map resources failed. You can return to coordinate entry.'); });
+    confirm.onclick = () => { if (chosen && !confirm.disabled) close(marker.getLngLat()); };
+    if (chosen) selected(); else status.textContent = brText('בחר את נקודת הסניף במפה','Choose the branch point on the map');
+    requestAnimationFrame(() => { if (branchPicker === state) picker.resize(); });
+  } catch { if (branchPicker === state) status.textContent = brText('לא ניתן לטעון מפה. חזור להזנת קואורדינטות.','Could not load the map. Return to coordinate entry.'); }
+}
+function clearBranchFocus() { branchFocus?.remove(); branchFocus = null; }
+async function showReviewedBranch(chain, store) {
+  const seq = ++mapRequestSeq;
+  const data = await api('/api/stores/near?limit=1500');
+  if (seq !== mapRequestSeq) return brText('המפה השתנתה, נסה שוב.','Map changed; please retry.');
+  const found = data.stores.find(s => String(s.chain_id) === String(chain) && String(s.store_id) === String(store));
+  if (!found) {
+    const review = await api(`/api/local/branch-reviews?mode=all&q=${encodeURIComponent(`${chain} ${store}`)}`);
+    const st = review.stores[0];
+    if (!st) return brText('הסניף לא נמצא במאגר.','Branch not found.');
+    if (st.kind !== 'shop') return brText('הסניף אינו מסווג כחנות פעילה.','Branch is not classified as a physical shop.');
+    if (st.lat == null || st.lon == null) return brText('לסניף עדיין אין מיקום.','Branch still has no coordinates.');
+    if (!data.home) return brText('יש לבחור נקודת מוצא במפה.','Set a shopping location first.');
+    return data.route ? brText('הסניף אינו בתחום המסלול הנבחר.','Branch is outside the selected route.') : brText('הסניף אינו בטווח המפה שנבחר או מעבר למגבלת התצוגה.','Branch is outside the selected map area or display limit.');
+  }
+  if (!map || !map.getSource('stores') || !$('#map-wrap').offsetParent) return brText('פתח את המפה הראשית ונסה הצג במפה.','Open the main map and try Show on map.');
+  // The map response has the saved coordinates, not the old comparison snapshot.
+  mapData = data; setAllBranches(true); drawMapData(false);
+  clearBranchFocus();
+  const label = document.createElement('div'); label.className = `br-focus-label br-focus-${found.price_status || 'none'}`; label.textContent = found.name || found.chain;
+  branchFocus = new maplibregl.Marker({element: label, anchor: 'bottom', offset: [0,-9]}).setLngLat([found.lon,found.lat]).addTo(map);
+  brDialog().close(); map.resize(); map.stop(); map.jumpTo({center:[found.lon,found.lat], zoom: 17});
+  $('#map-wrap').scrollIntoView({block:'center', behavior:'smooth'});
+  return null;
 }
 
 // ---------------------------------------------------------------- map: home, distance limit, stores
@@ -922,7 +1004,7 @@ function dressPin(el, id) {
 const boundsOf = pts => [[Math.min(...pts.map(p => p[0])), Math.min(...pts.map(p => p[1]))], [Math.max(...pts.map(p => p[0])), Math.max(...pts.map(p => p[1]))]];
 // home shows the whole distance circle (a new radius zooms in or out); checkout shows the route to the selected store
 function fitMap(animate) {
-  if (!map || !mapData?.home) return;
+  if (!map || !mapData?.home || branchFocus) return;
   if (!onHome() && (fitPlan(animate) || fitRoute(animate))) return;
   if (mapData.route) {  // on my way: the whole route, home to work
     map.fitBounds(boundsOf(mapData.route.coords), { padding: onHome() ? circlePad() : edge(), maxZoom: 15, duration: animate ? 900 : 0 });
@@ -1011,9 +1093,13 @@ $('#where').addEventListener('change', e => {
   else if (k === 'travel') setPrefs({ travel: v, detour_km: null });
   else pickPlace(k, v);
 });
+let mapRequestSeq = 0;
 async function updateMap() {
   if (!map) return;
-  mapData = await api('/api/stores/near').catch(() => null);
+  const seq = ++mapRequestSeq;
+  const data = await api('/api/stores/near').catch(() => null);
+  if (seq !== mapRequestSeq) return;
+  mapData = data;
   renderMapInfo();
   if (mapData?.home) drawMapData();
 }
@@ -1031,7 +1117,7 @@ function mapRetry() {
   const b = document.createElement('button');
   b.type = 'button'; b.className = 'local-map-button';
   b.textContent = document.documentElement.lang === 'en' ? 'Map unavailable — retry' : 'המפה לא נטענה — נסו שוב';
-  b.onclick = () => { b.remove(); if (map) { map.remove(); map = null; } mapBase = null; initMap(); };
+  b.onclick = () => { b.remove(); clearBranchFocus(); if (map) { map.remove(); map = null; } mapBase = null; initMap(); };
   target.append(b);
 }
 async function initMap() {
@@ -1078,9 +1164,9 @@ async function initMapOnce() {
   map.on('style.load', addOverlays);  // every style load (first one and theme switches) gets the overlays back
   updateMap();  // data doesn't wait for the map; it's drawn as soon as the overlays exist
   drawPins();
+  map.addControl(new maplibregl.NavigationControl({showCompass: false}), 'top-right');
   const pop = new maplibregl.Popup({ closeButton: false, offset: 10, className: 'sal-pop' });
   map.on('click', 'stores', e => {
-    if (branchPick) return;
     const f = e.features[0].properties;
     const content = document.createElement('div');
     content.innerHTML = `<strong>${esc(cn(f.chain))}</strong>${f.brand ? ` · <bdi>${esc(f.brand)}</bdi>` : ''}<br><bdi>${esc(f.name)}</bdi> · ${distOf({ precision: f.precision, distance_km: +f.km })}`;
@@ -1094,7 +1180,7 @@ async function initMapOnce() {
     }
     pop.setLngLat(e.lngLat).setDOMContent(content).addTo(map);
   });
-  map.on('click', e => { if (branchPick) finishBranchPick(e.lngLat.lat, e.lngLat.lng); });
+  map.on('dragstart', clearBranchFocus);
   map.on('mouseenter', 'stores', () => { map.getCanvas().style.cursor = 'pointer'; });
   map.on('mouseleave', 'stores', () => { map.getCanvas().style.cursor = ''; });
 }
@@ -1102,6 +1188,7 @@ async function initMapOnce() {
 function placeMap(slot) {
   const w = $('#map-wrap');
   const moved = w.parentElement !== slot;
+  if (moved) clearBranchFocus();
   if (moved) slot.append($('#where'), w, $('#store-card'));
   map?.resize();
   if (moved) fitMap(false);
@@ -1653,6 +1740,7 @@ function renderProduct() {
         ${meta.length ? `<p class="p-meta">${meta.map(bdi).join(' · ')}</p>` : ''}
         ${chains.length ? `<p class="p-from">${t(res.n ? 'From {price} at {chain}' : '{price} at {chain}', { price: `<strong class="num">${money(offerPrice(offerLine(chains[0])))}${kg ? perKg() : ''}</strong>`, chain: esc(cn(chains[0].name)) })}</p>` : ''}
         <div class="buy" id="p-buy"></div>
+        ${document.body.dataset.localPersonal ? `<button class="ghost" type="button" data-watch-add="${esc(p.key)}">+ הוסף למעקב מחירים</button>` : ''}
       </div>
     </div>
     <p class="p-deal" id="p-deal" hidden></p>
@@ -1727,6 +1815,7 @@ function route() {
   closeCart();
   window.scrollTo(0, 0);
   Usage.view(v, v === 'browse' ? B.cat || undefined : v === 'product' ? arg : undefined);
+  if (m[1] === 'watch' && document.body.dataset.localPersonal) window.openLocalWatch?.();
 }
 window.addEventListener('hashchange', route);
 // at start-up, before settings and carts arrive: the right page, showing its skeleton (route() fills it in after)
@@ -1859,7 +1948,16 @@ async function fillDrive(root = $('#results')) {
 function facts(c, skipHeadline) {
   const o = c.online, s = c.in_store, out = [], n = nCompared();
   const pv = delivery() ? o : s;
-  if (pv?.personal_discount) out.push(['הטבת אשראי אישית (לפי הגדרתך)', money(pv.personal_discount)]);
+  if (pv?.complete && pv.lines?.length && pv.lines.every(l => l.status === 'ok' && Number.isFinite(l.full) && Number.isFinite(l.cost))) {
+    const sum = xs => xs.reduce((a, l) => a + l.full - l.cost, 0);
+    const savings = [
+      ['מבצעים כלליים', sum(pv.lines.filter(l => l.promo && !l.promo.club && !l.promo.credit))],
+      ['הטבות מועדון', sum(pv.lines.filter(l => l.promo?.club && !l.promo.credit))],
+      ['מבצעי אשראי במוצרים (כולל כפל מאומת אם קיים)', sum(pv.lines.filter(l => l.promo?.credit))]];
+    out.push(['מחיר מדף לפני מבצעים', money(pv.lines.reduce((a,l) => a+l.full,0))]);
+    for (const [label, amount] of savings) if (amount > 0.004) out.push([label, '−' + money(amount)]);
+  }
+  if (pv?.personal_discount) out.push(['הטבת אשראי אישית (לפי הגדרתך)', '−' + money(pv.personal_discount)]);
   if (pv?.possible_extra_saving) out.push(['חיסכון נוסף אפשרי — כפל לא אומת', money(pv.possible_extra_saving), true]);
   if (pv?.possible_product_saving) out.push(['כפל מוצר אפשרי בלבד (לא מצטבר עם הטבת סל)', money(pv.possible_product_saving), true]);
   const of = v => v.complete || !n ? '' : ` · ${t('{a} of {n}', { a: v.covered, n })}`;  // a total over only some products says so
@@ -2307,6 +2405,7 @@ function applyPrefsUI() {
   renderWhere();
 }
 function setPrefs(p) {
+  clearBranchFocus();
   Object.assign(S.prefs, p);
   derive();
   applyPrefsUI();

@@ -704,11 +704,13 @@ function renderAccountButton() {
 $('#account-btn').addEventListener('click', openAccount);
 function openAccount() {
   const u = ME.user, acc = ME.mode === 'accounts' && u, h = S.prefs.home;
-  $('#account h2').textContent = acc ? t('Account') : t('Settings');
+  $('#account h2').textContent = acc ? t('Account') : document.body.dataset.localPersonal ? 'הפרופיל שלי · הגדרות' : t('Settings');
   $('#account-body').innerHTML = `
     ${acc ? `<div class="acc-who">${avatarHTML(u, 'big')}<div><p class="acc-name" dir="auto">${esc(u.name || '')}</p>
       <p class="acc-mail">${esc(u.email || '')}${u.providers?.length ? ` · ${esc(u.providers.map(p => PROVIDER_NAME[p] || p).join(', '))}` : ''}</p></div></div>` : ''}
     <ul class="acc-list">
+      <li><button type="button" class="acc-row" data-acc="personal"><span class="acc-k">מועדוני לקוחות, אשראי והנחות</span><span class="acc-go">${SVG.chev}</span></button></li>
+      ${document.body.dataset.localPersonal ? `<li><button type="button" class="acc-row" data-acc="watch"><span class="acc-k">מעקב מחירים אישי</span><span class="acc-go">${SVG.chev}</span></button></li>` : ''}
       <li><button type="button" class="acc-row" data-acc="loc"><span class="acc-k">${t('Your places')}</span>
         <span class="acc-v">${h ? placesOf().map(x => bdi(placeLabel(x))).join(', ') : t('Not set')}</span><span class="acc-go">${SVG.chev}</span></button></li>
       <li><button type="button" class="acc-row" data-acc="loc"><span class="acc-k">${onWay() ? t('On the way') : t('Around a place')}</span>
@@ -724,7 +726,7 @@ function openAccount() {
       ${window.PWA?.offer() ? `<li><button type="button" class="acc-row" data-acc="install"><span class="acc-k">${t('Install app')}</span>
         <span class="acc-v"></span><span class="acc-go">${SVG.chev}</span></button></li>` : ''}
     </ul>
-    ${u?.admin || ME.mode === 'local' ? `<div class="acc-admin">
+    ${!document.body.dataset.localPersonal && (u?.admin || ME.mode === 'local') ? `<div class="acc-admin">
       <p class="loc-legend">${t('Drive times')}</p>
       <p class="sheet-note">${S.traffic ? t('Drive times: live traffic (Google Maps). Save an empty key for typical times.') : t('Drive times: typical, without traffic. A Google Maps key (Routes API) adds live traffic.')}</p>
       <form class="loc-search" id="key-form"><input id="maps-key" type="password" autocomplete="off" spellcheck="false" placeholder="${esc(t('Google Maps API key (Routes API)'))}" aria-label="${esc(t('Google Maps API key'))}">
@@ -741,6 +743,8 @@ $('#account-body').addEventListener('click', async e => {
   const b = e.target.closest('[data-acc], [data-lang], [data-theme-pick]'); if (!b) return;
   if (b.dataset.lang) { setLang(b.dataset.lang); $$('#account-body [data-lang]').forEach(x => x.setAttribute('aria-checked', x === b)); openAccount(); return; }
   if (b.dataset.themePick) { setTheme(b.dataset.themePick); return; }
+  if (b.dataset.acc === 'personal') { $('#account').close(); $('#open-personal').click(); return; }
+  if (b.dataset.acc === 'watch') { $('#account').close(); document.querySelector('.pw-tag').click(); return; }
   if (b.dataset.acc === 'loc') { closeSheet($('#account')); setTimeout(openLocation, 180); return; }
   if (b.dataset.acc === 'install') { closeSheet($('#account')); PWA.install(); return; }
   if (b.dataset.acc === 'out') {
