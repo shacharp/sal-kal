@@ -38,7 +38,10 @@ try {
     $target = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
     $u = "https://github.com/astral-sh/uv/releases/download/$UvVersion/uv-$target.zip"
     Invoke-WebRequest $u -OutFile "$Tmp\uv.zip" -UseBasicParsing
-    $want = ((Invoke-WebRequest "$u.sha256" -UseBasicParsing).Content -as [string]).Trim().Split(' ')[0]
+    Invoke-WebRequest "$u.sha256" -OutFile "$Tmp\uv.sha256" -UseBasicParsing
+    $want = (Get-Content "$Tmp\uv.sha256" -Raw).Trim() -split '\s+'
+    $want = $want[0]
+    if ($want -notmatch '^[a-fA-F0-9]{64}$') { Fail "Invalid SHA256 checksum format" }
     if ((Get-FileHash "$Tmp\uv.zip" -Algorithm SHA256).Hash -ne $want.ToUpper()) { Fail "the download of uv didn't match its checksum" }
     Expand-Archive "$Tmp\uv.zip" -DestinationPath "$Tmp\uv" -Force
     Copy-Item (Get-ChildItem "$Tmp\uv" -Recurse -Filter uv.exe | Select-Object -First 1).FullName $Uv -Force
