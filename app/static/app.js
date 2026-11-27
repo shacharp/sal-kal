@@ -917,7 +917,19 @@ async function updateMap() {
   renderMapInfo();
   if (mapData?.home) drawMapData();
 }
+let localMapRequested = false;
 async function initMap() {
+  if (document.querySelector('link[href*="/static/local-control.css"]') && !localMapRequested) {
+    const target = $('#map');
+    if (!target.querySelector('.local-map-button')) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'local-map-button';
+      b.textContent = document.documentElement.lang === 'en' ? 'Show map (external service)' : 'הצג מפה (שירות חיצוני)';
+      b.onclick = () => { localMapRequested = true; b.remove(); initMap(); };
+      target.append(b);
+    }
+    return;
+  }
   if (map) { map.resize(); return updateMap(); }
   try { await loadMapLib(); } catch { $('#map-wrap').hidden = true; return; }
   // Hebrew (right-to-left) labels need this shaping plugin, or the letters come out reversed

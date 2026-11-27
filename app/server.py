@@ -360,6 +360,9 @@ def _page(name):
         page = open(p, encoding="utf-8").read()
         if private_policy.enabled():
             page = page.replace('/static/usage.js', '/static/usage-private.js')
+        if os.environ.get("SAL_LOCAL") == "1":
+            page = page.replace('</head>', '<link rel="stylesheet" href="/static/local-control.css"></head>', 1)
+            page = page.replace('</body>', '<script src="/static/local-control.js"></script></body>', 1)
         def stamp(mt):
             f = os.path.join(STATIC, mt.group(2))
             return f'{mt.group(1)}/static/{mt.group(2)}?v={int(os.stat(f).st_mtime) if os.path.exists(f) else 0}"'
@@ -437,6 +440,13 @@ def _board_page(name, request):
     if raw is None:
         return HTMLResponse("<!doctype html><title>404</title><p>Not found. <a href=\"/prices\">Prices</a></p>",
                             status_code=404, headers={"Cache-Control": "public, max-age=300"})
+    if os.environ.get("SAL_LOCAL") == "1":
+        page = gzip.decompress(raw).decode("utf-8")
+        page = page.replace('/static/usage.js', '/static/usage-private.js')
+        stamp = int(os.stat(os.path.join(STATIC, "local-control.js")).st_mtime)
+        page = page.replace('</head>', f'<link rel="stylesheet" href="/static/local-control.css?v={stamp}"></head>', 1)
+        page = page.replace('</body>', f'<script src="/static/local-control.js?v={stamp}"></script></body>', 1)
+        return HTMLResponse(page, headers={"Cache-Control": "no-store", "Content-Security-Policy": _csp(page)})
     csp = _board_csp.get(version)
     if csp is None:
         _board_csp.clear()
@@ -1064,7 +1074,8 @@ def _deal_warmer():
 
 @app.on_event("startup")
 def _warm_deals():
-    threading.Thread(target=_deal_warmer, name="deal-warmer", daemon=True).start()
+    if os.environ.get("SAL_LOCAL") != "1":
+        threading.Thread(target=_deal_warmer, name="deal-warmer", daemon=True).start()
 
 
 _lists, _lists_lock = OrderedDict(), threading.Lock()  # query + where you shop + data version -> (until, expires, result)
@@ -1126,6 +1137,8 @@ def _warm_lists():
     """Every category's list for where this account shops, read in the background (one worker, one list at a time,
     off the request path) when its home page asks for the categories, so the first tap on one is instant."""
     global _warm_thread
+    if os.environ.get("SAL_LOCAL") == "1":
+        return
     ctx = contextvars.copy_context()  # who is asking: their places and settings
     for cat in catalog.CATEGORIES:
         try:
@@ -1432,7 +1445,8 @@ def way_trip(body: dict = Body(...)):
 @app.on_event("startup")
 def _places_lists():
     """The official town and street lists, downloaded once in the background (a few seconds) when they're missing."""
-    threading.Thread(target=places.ready, daemon=True).start()
+    if os.environ.get("SAL_LOCAL") != "1":
+        threading.Thread(target=places.ready, daemon=True).start()
 
 
 @app.get("/api/places/towns")
@@ -1835,12 +1849,14 @@ def public_credit_benefits():
 
 
 @app.post("/api/personal/public-benefits/refresh")
-def refresh_credit_benefits():
+def refresh_credit_benefits(request: Request):
     uid()
     # Only local installations run the public scraper, not a shared public deployment.
     if os.environ.get("SAL_LOCAL") != "1":
         raise HTTPException(403, "local installations only")
-    threading.Thread(target=credit_sources.refresh_due, kwargs={"force": True}, daemon=True).start()
+    pipeline = getattr(request.app.state, "local_pipeline", None)
+    if pipeline is None or not pipeline.request("benefits"):
+        raise HTTPException(409, "update already running or local runner unavailable")
     return {"requested": True}
 
 

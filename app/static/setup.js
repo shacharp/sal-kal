@@ -4,7 +4,7 @@
   const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
   const lang = () => (document.documentElement.lang === 'en' ? 'en' : 'he');
   const t = (he, en) => (lang() === 'en' ? en : he);
-  let S = null, checked = false, polling = null;
+  let S = null, polling = null;
 
   function setLang(l) {
     document.documentElement.lang = l;
@@ -25,7 +25,7 @@
     return r.json();
   }
 
-  const gb = n => (n == null ? '' : n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 1e6))} MB`);
+  const gb = n => (n == null ? '' : `${(n / 1e6).toFixed(1)} MB`);
   const num = n => Number(n || 0).toLocaleString(lang() === 'en' ? 'en-US' : 'he-IL');
   function ago(ts) {
     if (!ts) return t('עוד לא', 'not yet');
@@ -46,6 +46,9 @@
 
   function render() {
     const ph = S.phase;
+    if (ph === 'ready' && !S.running && !S.progress?.error && S.last_run && sessionStorage.getItem('sal-update-setup') === '1') {
+      sessionStorage.removeItem('sal-update-setup'); location.replace('/'); return;
+    }
     $$('[data-phase]').forEach(c => { c.hidden = c.dataset.phase !== ph; });
     const order = ['welcome', 'installing', 'area', 'prices', 'ready'];
     $$('.dots li').forEach(d => {
@@ -55,6 +58,8 @@
     const card = $(`[data-phase="${ph}"]`);
     if (!card) return;
     const p = S.progress || {};
+    $('#go').disabled = S.running || S.closing;
+    $$('.retry').forEach(b => b.disabled = S.running || S.closing);
     // steps: those before the running one are done; all of them once the phase moved on
     const steps = [...card.querySelectorAll('[data-step]')];
     const cur = steps.findIndex(li => li.dataset.step === p.step);
@@ -92,12 +97,7 @@
   async function refresh() {
     try { S = await api('/api/local/state'); } catch { return; }
     render();
-    if (S.phase === 'welcome' && !checked) {
-      checked = true;
-      api('/api/local/check').then(r => { $('#ck-net').dataset.state = r.ok >= Math.ceil(r.of / 2) ? 'ok' : 'bad'; })
-        .catch(() => { $('#ck-net').dataset.state = 'bad'; });
-    }
-    if (S.phase === 'area' && S.onboarded) api('/api/local/start', { method: 'POST' }).catch(() => {});
+
   }
   function poll() {
     clearInterval(polling);
@@ -106,7 +106,7 @@
 
   $('#go').addEventListener('click', async e => {
     e.currentTarget.disabled = true;
-    try { S = await api('/api/local/start', { method: 'POST' }); render(); } finally { e.currentTarget.disabled = false; }
+    try { sessionStorage.setItem('sal-update-setup','1'); S = await api('/api/local/start', { method: 'POST' }); render(); } finally { e.currentTarget.disabled = false; }
   });
   $$('.retry').forEach(b => b.addEventListener('click', async () => {
     b.disabled = true;

@@ -30,17 +30,17 @@
   <section class="card" data-phase="welcome" hidden>
     <h1><span lang="he">התקנת סל קל על המחשב הזה</span><span lang="en">Set up Sal-Kal on this computer</span></h1>
     <ul class="checks">
-      <li id="ck-net" data-state="wait"><i aria-hidden="true"></i>
-        <span><b><span lang="he">חיבור לאתרי המחירים של הרשתות</span><span lang="en">Connection to the chains' price sites</span></b>
+      <li id="ck-net" data-state="info"><i aria-hidden="true"></i>
+        <span><b><span lang="he">חיבור לאתרי המחירים נבדק בזמן עדכון</span><span lang="en">Connection checked during updates</span></b>
         <small class="ok-t"><span lang="he">תקין</span><span lang="en">OK</span></small>
         <small class="bad-t"><span lang="he">חלק מהרשתות עונות רק לחיבור מישראל. אפשר להמשיך, עם פחות רשתות.</span><span lang="en">Some chains only answer connections from Israel. You can go on, with fewer chains.</span></small></span></li>
       <li id="ck-disk" data-state="wait"><i aria-hidden="true"></i>
         <span><b><span lang="he">מקום פנוי בדיסק</span><span lang="en">Free disk space</span></b> <small class="num" id="disk-free"></small>
         <small class="bad-t"><span lang="he">כדאי לפנות לפחות 5 GB.</span><span lang="en">Free up at least 5 GB.</span></small></span></li>
       <li data-state="info"><i aria-hidden="true"></i>
-        <span><b><span lang="he">המחירים מתעדכנים כשהמחשב דולק ומחובר</span><span lang="en">Prices update while the computer is on and online</span></b></span></li>
+        <span><b><span lang="he">המחירים מתעדכנים רק בלחיצה על עדכן</span><span lang="en">Prices update only when you click Update</span></b></span></li>
     </ul>
-    <button class="btn primary big" id="go"><span lang="he">התחלה</span><span lang="en">Start</span></button>
+    <button class="btn primary big" id="go"><span lang="he">עדכן</span><span lang="en">Update</span></button>
   </section>
 
   <!-- 2. the downloader and the store lists -->
@@ -71,7 +71,7 @@
       <li data-step="index"><i aria-hidden="true"></i><span><span lang="he">בניית הקטלוג</span><span lang="en">Building the catalogue</span></span><small class="count"></small></li>
       <li data-step="deals"><i aria-hidden="true"></i><span><span lang="he">מבצעים</span><span lang="en">Deals</span></span><small class="count"></small></li>
     </ol>
-    <p class="hint"><span lang="he">בדרך כלל 10–30 דקות. אפשר לסגור את הדף.</span><span lang="en">Usually 10–30 minutes. You can close this page.</span></p>
+    <p class="hint"><span lang="he">לחצו על עדכן כדי להתחיל או להמשיך. אפשר לסגור את הדף בזמן העדכון.</span><span lang="en">Click Update to start or resume. You can close this page while updating.</span></p>
     <div class="err" hidden><p></p><button class="btn ghost retry"><span lang="he">לנסות שוב</span><span lang="en">Try again</span></button></div>
   </section>
 

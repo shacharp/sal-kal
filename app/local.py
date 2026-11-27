@@ -13,6 +13,7 @@ start-at-login entry, and `uninstall` removes those too.
 Commands: python -m app.local serve | open | install | stop | uninstall [--keep-data] | fetch <types> [regex]
 """
 import json
+from datetime import datetime
 import logging
 import logging.handlers
 import math
@@ -21,6 +22,8 @@ import platform
 import re
 import shutil
 import socket
+import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -41,9 +44,7 @@ SYSTEM = {"Darwin": "mac", "Windows": "windows"}.get(platform.system(), "linux")
 NAME = "Sal-Kal"
 LABEL = "com.sal-kal.local"          # launchd label / systemd unit stem
 PORTS = range(8080, 8100)
-EVERY_H = 6                          # how often prices are refreshed (the chains publish full price files daily)
 STORES_EVERY_H = 24                  # the store lists
-KEEP_FILES_H = 30                    # a price file the indexer never got to is deleted this long after it arrived
 MAX_KM = 40                          # the largest area downloaded around a place, whatever the app's distance says
 MARGIN_KM = 2                        # beyond your distance: a store placed at its town centre may be a little off
 NO_WINDOW = 0x08000000 if SYSTEM == "windows" else 0   # CREATE_NO_WINDOW: no console flashing up on Windows
@@ -103,25 +104,67 @@ def _logging():
 
 
 # ---------------------------------------------------------------- the update pipeline
+_child_lock = threading.Lock()
+_child = None
+_exiting = threading.Event()
+_http_server = None
+
+
+class UpdateCancelled(Exception):
+    pass
+
+
+def _kill_tree(p):
+    if p.poll() is not None:
+        return
+    if SYSTEM == "windows":
+        r = subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True,
+                           creationflags=NO_WINDOW, timeout=30)
+        if r.returncode and p.poll() is None:
+            raise RuntimeError("Could not stop update process tree")
+    else:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
 def _py(*args, timeout, on_line=None):
     """Runs `python <args>` from the app folder, its output into the log. Returns (exit code, last lines)."""
     env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
-    p = subprocess.Popen([sys.executable, *args], cwd=APP_DIR, env=env, stdout=subprocess.PIPE,
-                         stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, encoding="utf-8",
-                         errors="replace", creationflags=NO_WINDOW)
-    tail, killer = [], threading.Timer(timeout, p.kill)
+    global _child
+    with _child_lock:
+        if _exiting.is_set():
+            raise UpdateCancelled()
+        p = subprocess.Popen([sys.executable, *args], cwd=APP_DIR, env=env, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, encoding="utf-8",
+                             errors="replace", creationflags=NO_WINDOW, start_new_session=SYSTEM != "windows")
+        _child = p
+    def timeout_kill():
+        try:
+            _kill_tree(p)
+        except Exception:
+            log.exception("update timeout: could not stop process tree")
+    tail, killer = [], threading.Timer(timeout, timeout_kill)
+    killer.daemon = True
     killer.start()
     try:
         for line in p.stdout:
             line = line.rstrip()
-            if line and " DEBUG " not in line:   # the downloader logs every request at DEBUG
+            if line and " DEBUG " not in line:
                 log.info("%s: %s", args[1] if args[0] == "-m" else args[0], line[:400])
                 tail = (tail + [line])[-20:]
                 if on_line:
                     on_line(line)
-        return p.wait(), tail
+        code = p.wait()
+        if _exiting.is_set():
+            raise UpdateCancelled()
+        return code, tail
     finally:
         killer.cancel()
+        with _child_lock:
+            if _child is p:
+                _child = None
 
 
 _tl = threading.local()
@@ -190,24 +233,25 @@ def wanted_stores(con=None):
     return sorted(out)
 
 
-def _regex(stores):
+def _regex(stores, day=None):
     """The downloader's file-name filter for these stores' full price and deal files."""
     by = {}
     for chain, store in stores:
         by.setdefault(chain, set()).add(int(store))
     alts = [f"{c}-(?:\\d+-)?0*(?:{'|'.join(str(s) for s in sorted(ids))})-" for c, ids in sorted(by.items())]
-    return f"(?i)(?:price|promo)full(?:{'|'.join(alts)})"
+    return f"(?i)(?:price|promo)full(?:{'|'.join(alts)})" + (f"{day}(?:[-_]?[0-9]{{4,6}})?(?=\\.|$)" if day else "")
 
 
 class Pipeline:
-    """The one background thread: the first-run steps, then a price refresh every EVERY_H hours, and at once when
-    your places or distance bring in stores that were never downloaded."""
+    """One worker, no timer: a user request is the only trigger for bulk updates."""
 
     def __init__(self):
         self.wake = threading.Event()
         self.lock = threading.Lock()
         self.progress = {}
         self.running = False
+        self.job = None
+        self.thread = None
 
     def state(self):
         with self.lock:
@@ -218,47 +262,74 @@ class Pipeline:
             self.progress.update(kw)
 
     def start(self):
-        threading.Thread(target=self._loop, name="sal-kal-updates", daemon=True).start()
+        self.thread = threading.Thread(target=self._loop, name="sal-kal-updates", daemon=True)
+        self.thread.start()
+
+    def request(self, job="all"):
+        with self.lock:
+            if self.running or _exiting.is_set():
+                return False
+            self.running = True
+            self.job = job
+            self.progress = {"step": "queued", "started": int(time.time())}
+            self.wake.set()
+            return True
 
     def _loop(self):
-        time.sleep(2)
-        while True:
+        while not _exiting.is_set():
+            self.wake.wait()
+            self.wake.clear()
+            if _exiting.is_set():
+                break
+            with self.lock:
+                job = self.job
             try:
-                self._tick()
-            except Exception as e:  # never let the thread die: try again later
+                self._tick(job)
+            except UpdateCancelled:
+                self._set(step=None, cancelled=True)
+            except Exception as e:
                 log.exception("update failed")
                 self._set(step=None, error=str(e)[:300])
-                self.running = False
-            self.wake.wait(timeout=30)
-            self.wake.clear()
+            finally:
+                with self.lock:
+                    self.running = False
+                    self.job = None
+                    self.progress["step"] = None
+                    self.progress.setdefault("finished", int(time.time()))
 
-    def _tick(self):
+    def _tick(self, job):
+        if job == "benefits":
+            self.benefits()
+            return
         cfg = load()
-        ph = cfg["phase"]
-        if ph == "installing":
+        if shutil.disk_usage(ROOT).free < 5_000_000_000:
+            raise RuntimeError("Less than 5000 MB free; update not started")
+        if cfg["phase"] in ("welcome", "installing"):
+            save(phase="installing")
             self.first_steps()
-        elif ph == "area":
+        ph = load()["phase"]
+        if ph == "area":
             p, onboarded = _household()
-            if onboarded and _places(p):
-                save(phase="prices")
-                self.wake.set()
-        elif ph == "prices":
-            self.update(first=True)
-        elif ph == "ready":
-            # Public credit sources refresh independently of the six-hour price cycle.
-            from . import credit_sources
-            credit_sources.refresh_due()
-            due = time.time() - cfg["last_run"] > EVERY_H * 3600
-            covered = {tuple(x) for x in cfg["covered"]}
-            if due or set(wanted_stores()) - covered:
-                self.update()
+            if not onboarded or not _places(p):
+                self._set(needs_area=True)
+                return
+            save(phase="prices")
+            ph = "prices"
+        if ph in ("prices", "ready"):
+            self.update(first=ph == "prices")
+            self.benefits()
+
+    def benefits(self):
+        self._step("benefits")
+        code, _ = _py("-m", "app.local", "benefits", timeout=300)
+        if code:
+            raise RuntimeError("credit refresh failed")
 
     # -- steps
     def _step(self, name, total=None):
         self._set(step=name, done=0, total=total, error=None, started=int(time.time()))
 
     def first_steps(self):
-        self.running = True
         self._set(error=None, warning=None)
         cfg = load()
         if not cfg["browser"]:
@@ -272,9 +343,7 @@ class Pipeline:
         self.stores()
         self._step("map")
         save(phase="area" if not _household()[1] else "prices")
-        self.running = False
         self._set(step=None)
-        self.wake.set()
 
     def stores(self):
         from . import geo
@@ -298,32 +367,37 @@ class Pipeline:
         save(last_stores=int(time.time()))
 
     def update(self, first=False):
-        self.running = True
+        if time.time() - load()["last_stores"] > STORES_EVERY_H * 3600:
+            self.stores()
+        want = wanted_stores()
+        if not want:
+            if first:
+                save(phase="area")
+            self._set(needs_area=True)
+            return
+        day = time.strftime("%Y%m%d")
+        self._step("prices", total=2 * len(want))
+        self._prune()
+        self._set(done=len(self._today_files(day, set(want))), day=day)
+        stop = threading.Event()
+        watcher = threading.Thread(target=self._count_price_files, args=(day, set(want), stop), daemon=True)
+        watcher.start()
         try:
-            if time.time() - load()["last_stores"] > STORES_EVERY_H * 3600:
-                self.stores()
-            want = wanted_stores()
-            if not want:
-                if first:
-                    save(phase="area")
-                return
-            self._step("prices", total=2 * len(want))
-            self._prune()
-            t0 = time.time()
-            stop = threading.Event()
-            threading.Thread(target=self._count_price_files, args=(t0, set(want), stop), daemon=True).start()
-            try:
-                _py("-m", "app.local", "fetch", "PRICE_FULL_FILE,PROMO_FULL_FILE", _regex(want), timeout=2 * 3600)
-            finally:
-                stop.set()
-            self._index()
-            self._step("deals")
-            _py("-m", "app.deals", timeout=30 * 60)
-            _py("-m", "app.geo", "--budget", "100", timeout=10 * 60)
-            save(last_run=int(time.time()), covered=[list(x) for x in want], **({"phase": "ready"} if first else {}))
-            self._set(step=None, finished=int(time.time()), stores=len(want))
+            code, _ = _py("-m", "app.local", "fetch", "PRICE_FULL_FILE,PROMO_FULL_FILE", _regex(want, day), day, timeout=2 * 3600)
         finally:
-            self.running = False
+            stop.set()
+            watcher.join(timeout=5)
+        self._index()
+        if code:
+            raise RuntimeError("price download failed; available files indexed")
+        self._step("deals")
+        _py("-m", "app.deals", timeout=30 * 60)
+        _py("-m", "app.geo", "--budget", "100", timeout=10 * 60)
+        got = self._today_indexed(day, set(want))
+        complete = [(c, n) for c, n in want if ("pricefull", c, n) in got and ("promofull", c, n) in got]
+        save(last_run=int(time.time()), covered=[list(x) for x in complete], update_day=day,
+             expected_files=2 * len(want), current_files=len(got), **({"phase": "ready"} if first else {}))
+        self._set(step=None, stores=len(want), current_files=len(got), expected_files=2 * len(want), day=day)
 
     def _index(self):
         self._step("index")
@@ -343,8 +417,12 @@ class Pipeline:
             code, _ = _py("-m", "app.indexer", "--dumps", str(DUMPS), timeout=3 * 3600)
         finally:
             stop.set()
-        if code == 0:   # read into the database: the files themselves (GBs of XML) aren't needed again
-            self._delete_files(before=t0)
+        if code != 0:
+            raise RuntimeError("indexing failed; downloaded files retained")
+        status = _con().execute("SELECT value FROM settings WHERE key='index_status'").fetchone()
+        if not status or json.loads(status[0]).get("error") or json.loads(status[0]).get("running"):
+            raise RuntimeError("Indexing reported errors; downloaded files retained")
+        self._delete_files(before=t0)
 
     def _chains(self):
         code, tail = _py("-m", "app.local", "chains", timeout=120)
@@ -368,28 +446,46 @@ class Pipeline:
         while not stop.wait(3):
             self._set(done=len({d for d, f in self._files(since) if f and f["kind"] == "stores"}))
 
-    def _count_price_files(self, since, want, stop):
+    def _today_indexed(self, day, want):
+        got = set()
+        for row in _con().execute("SELECT chain_id, store_id, price_full_ts, promo_full_ts FROM stores"):
+            chain, store = row[0], row[1]
+            if (chain, store) in want:
+                for kind, ts in zip(("pricefull", "promofull"), row[2:]):
+                    if ts and str(ts).startswith(day):
+                        got.add((kind, chain, store))
+        return got
+
+    def _today_files(self, day, want):
+        got = self._today_indexed(day, want)
+        for _, f in self._files(0):
+            if f and f["ts"] and str(f["ts"]).startswith(day) and f["kind"] in ("pricefull", "promofull") and (f["chain"], f["store"]) in want:
+                got.add((f["kind"], f["chain"], f["store"]))
+        return got
+
+    def _count_price_files(self, day, want, stop):
         while not stop.wait(3):
-            got = {(f["kind"], f["chain"], f["store"]) for _, f in self._files(since)
-                   if f and f["kind"] in ("pricefull", "promofull") and (f["chain"], f["store"]) in want}
-            self._set(done=len(got))
+            self._set(done=len(self._today_files(day, want)))
 
     def _prune(self):
-        """Price files left over from a run that stopped before indexing go after a day (the downloader's own status
-        files say what it already fetched, so nothing is fetched twice); those status files are kept small
-        (deploy/trim-status.py)."""
-        self._delete_files(before=time.time() - KEEP_FILES_H * 3600)
+        # Never discard unindexed downloads merely because they are old: the scraper's
+        # verified-download cache could otherwise prevent recovery on the next run.
+        row = _con().execute("SELECT value FROM settings WHERE key='index_status'").fetchone()
+        previous = json.loads(row[0]) if row else {}
+        if not previous.get("error") and not previous.get("running"):
+            self._delete_files(before=time.time())
         trim = APP_DIR / "deploy" / "trim-status.py"
         if trim.exists():
             _py(str(trim), str(DATA), timeout=600)
 
     def _delete_files(self, before):
+        indexed = {os.path.normcase(os.path.abspath(r[0])): r[1] for r in _con().execute("SELECT path, size FROM files")}
         for dirpath, dirs, files in os.walk(DUMPS):
             dirs[:] = [d for d in dirs if d != "status"]
             for f in files:
                 p = os.path.join(dirpath, f)
                 try:
-                    if os.path.getmtime(p) < before:
+                    if os.path.getmtime(p) < before and indexed.get(os.path.normcase(os.path.abspath(p))) == os.path.getsize(p):
                         os.remove(p)
                 except OSError:
                     pass
@@ -440,16 +536,54 @@ def check():
     return {"ok": ok, "of": len(CHECK)}
 
 
+_disk_lock = threading.Lock()
+_disk_cache = None
+_disk_at = 0
+
+
+def _size(path):
+    """Logical file sizes; never follow symlinks or Windows junctions."""
+    try:
+        st = path.lstat()
+        if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400:
+            return 0
+        if stat.S_ISREG(st.st_mode):
+            return st.st_size
+        if stat.S_ISDIR(st.st_mode):
+            return sum(_size(p) for p in path.iterdir())
+    except OSError:
+        pass
+    return 0
+
+
+def _storage_rows(path, known=None):
+    try:
+        known = known or {}
+        if path.is_symlink() or getattr(path.lstat(), "st_file_attributes", 0) & 0x400:
+            return []
+        return [{"name": p.name, "path": str(p), "bytes": known[p] if p in known else _size(p)}
+                for p in sorted(path.iterdir())]
+    except OSError:
+        return []
+
+
 def _disk():
-    total = 0
-    for dirpath, _, files in os.walk(DATA):
-        for f in files:
-            try:
-                total += os.path.getsize(os.path.join(dirpath, f))
-            except OSError:
-                pass
-    free = shutil.disk_usage(DATA).free if DATA.exists() else None
-    return {"used": total, "free": free}
+    global _disk_cache, _disk_at
+    with _disk_lock:
+        if _disk_cache is not None and time.monotonic() - _disk_at < 15:
+            return _disk_cache
+        data_rows = _storage_rows(DATA)
+        data_size = sum(r["bytes"] for r in data_rows)
+        rows = _storage_rows(ROOT, known={DATA: data_size})
+        try:
+            free = shutil.disk_usage(ROOT).free
+        except OSError:
+            free = None
+        _disk_cache = {"used": data_size, "free": free, "total": sum(r["bytes"] for r in rows),
+                       "root": str(ROOT), "data": str(DATA), "folders": rows, "files": data_rows,
+                       "measured": int(time.time())}
+        _disk_at = time.monotonic()
+        return _disk_cache
 
 
 def public_state():
@@ -466,12 +600,15 @@ def state():
         products = c.execute("SELECT count(*) FROM products").fetchone()[0]
     except Exception:
         stores = products = 0
-    return {"phase": cfg["phase"], "progress": pipeline.state(), "running": pipeline.running,
+    with pipeline.lock:
+        progress, running = dict(pipeline.progress), pipeline.running
+    return {"phase": cfg["phase"], "progress": progress, "running": running,
             "url": url(cfg), "lan": cfg["lan"], "lan_url": lan_url(cfg) if cfg["lan"] else None,
             "autostart": cfg["autostart"], "os": SYSTEM, "folder": str(ROOT), "onboarded": onboarded,
             "places": len(_places(p)), "covered": len(cfg["covered"]), "stores": stores, "products": products,
-            "last_run": cfg["last_run"], "next_run": cfg["last_run"] + EVERY_H * 3600 if cfg["last_run"] else None,
-            "disk": _disk()}
+            "last_run": cfg["last_run"], "next_run": None,
+            "update_day": cfg.get("update_day"), "current_files": cfg.get("current_files"), "expected_files": cfg.get("expected_files"),
+            "closing": _exiting.is_set(), "disk": _disk()}
 
 
 def attach(app):
@@ -479,6 +616,7 @@ def attach(app):
     from fastapi import HTTPException, Request
     from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
     from . import server
+    app.state.local_pipeline = pipeline
 
     @app.middleware("http")
     async def local_gate(request: Request, call_next):
@@ -500,22 +638,21 @@ def attach(app):
         if any(k in request.headers for k in ("forwarded", "x-forwarded-for", "x-forwarded-host",
                                               "x-forwarded-proto", "cf-connecting-ip")):
             return JSONResponse({"detail": "proxy headers not allowed"}, status_code=403)
-        if request.url.path.startswith(("/auth/", "/admin", "/api/admin/")):
+        if request.url.path == "/api/reindex" or request.url.path.startswith(("/auth/", "/admin", "/api/admin/")):
             return JSONResponse({"detail": "online accounts and usage administration disabled"}, status_code=403)
         if request.method == "GET" and request.url.path in ("/", "/app"):
             ph = load()["phase"]
             if ph in ("welcome", "installing", "prices"):
                 return RedirectResponse("/setup", status_code=307)
-            if ph == "area":  # the app's own first run asks for your address; then back to setup (local-app.js)
-                page = server._page("index.html")
-                body = page.body.replace(b"</body>", b'<script src="/static/local-app.js"></script>\n</body>', 1)
-                headers = {k: v for k, v in page.headers.items() if k.lower() != "content-length"}
-                return HTMLResponse(body, headers=headers)
         return await call_next(request)
 
     @app.get("/setup")
     def setup_page():
         return server._page("setup.html")
+
+    @app.get("/api/local/health")
+    def get_health():
+        return {"local": True}
 
     @app.get("/api/local/state")
     def get_state():
@@ -527,13 +664,20 @@ def attach(app):
 
     @app.post("/api/local/start")
     def start_setup():
-        cfg = load()
-        if cfg["phase"] in ("welcome", "installing") and not pipeline.running:
-            save(phase="installing")
-        elif cfg["phase"] == "ready" and not pipeline.running:
-            save(last_run=0)   # "update now"
-        pipeline.wake.set()
+        pipeline.request()
         return state()
+
+    @app.post("/api/local/exit")
+    def exit_app():
+        if _http_server is None:
+            raise HTTPException(409, "no local runner")
+        if not _exiting.is_set():
+            _exiting.set()
+            pipeline.wake.set()
+            timer = threading.Timer(0.5, _shutdown)
+            timer.daemon = True
+            timer.start()
+        return {"requested": True}
 
     @app.put("/api/local/settings")
     async def put_settings(request: Request):
@@ -558,8 +702,8 @@ def attach(app):
 # ---------------------------------------------------------------- running it
 def _alive(port, timeout=1.5):
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/local/state", timeout=timeout) as r:
-            return r.status == 200
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/local/health", timeout=timeout) as r:
+            return r.status == 200 and json.load(r).get("local") is True
     except Exception:
         return False
 
@@ -596,7 +740,35 @@ def serve():
     attach(server.app)
     pipeline.start()
     log.info("Sal-Kal on %s", url(cfg))
-    uvicorn.run(server.app, host=host, port=port, log_level="warning", server_header=False, proxy_headers=False)
+    global _http_server
+    _http_server = uvicorn.Server(uvicorn.Config(server.app, host=host, port=port, log_level="warning",
+                                                  server_header=False, proxy_headers=False,
+                                                  timeout_graceful_shutdown=30))
+    try:
+        _http_server.run()
+    finally:
+        if PIDFILE.exists() and PIDFILE.read_text().strip() == str(os.getpid()):
+            PIDFILE.unlink(missing_ok=True)
+
+
+def _shutdown():
+    try:
+        with _child_lock:
+            child = _child
+        if child is not None:
+            _kill_tree(child)
+        if pipeline.thread is not None:
+            pipeline.thread.join(timeout=45)
+            if pipeline.thread.is_alive():
+                raise RuntimeError("Update worker did not stop; retry exit")
+        if _http_server is not None:
+            _http_server.should_exit = True
+    except Exception as e:
+        log.exception("exit failed")
+        pipeline._set(error=str(e)[:300])
+        _exiting.clear()
+        if pipeline.thread is not None and not pipeline.thread.is_alive():
+            pipeline.start()
 
 
 def _detached(*args):
@@ -663,13 +835,30 @@ def _pid_alive(pid):
 
 def stop():
     _service("stop")
+    port = load()["port"]
+    try:
+        base = f"http://127.0.0.1:{port}"
+        req = urllib.request.Request(base + "/api/local/exit", data=b"", method="POST", headers={"Origin": base})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            accepted = json.load(r).get("requested") is True
+        if accepted:
+            for _ in range(160):
+                if not _alive(port):
+                    return
+                time.sleep(0.5)
+            raise RuntimeError("Sal-Kal did not finish shutting down; see log")
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+    except (urllib.error.URLError, TimeoutError):
+        pass
     try:
         pid = int(PIDFILE.read_text())
     except (OSError, ValueError):
         return
     if pid != os.getpid() and _pid_alive(pid):
         if SYSTEM == "windows":
-            subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, creationflags=NO_WINDOW)
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, creationflags=NO_WINDOW)
         else:
             import signal
             os.kill(pid, signal.SIGTERM)
@@ -1000,7 +1189,7 @@ def uninstall(keep_data=False):
 
 
 # ---------------------------------------------------------------- the downloader (run as its own process)
-def fetch(types, regex=None):
+def fetch(types, regex=None, day=None):
     from app import scraper_fixes  # the server's two fixes: Shufersal skipped once fetched, lean status files
     DUMPS.mkdir(parents=True, exist_ok=True)
     os.chdir(DATA)  # it opens its log (and keeps cookies) in the working folder, at import
@@ -1014,7 +1203,7 @@ def fetch(types, regex=None):
     if regex:
         kw["file_name_regex"] = regex
     task = ScarpingTask(**kw)
-    task.start(single_pass=True)
+    task.start(single_pass=True, when_date=datetime.strptime(day, "%Y%m%d") if day else None)
     task.join()
 
 
@@ -1039,9 +1228,12 @@ def main():
         stop()
         uninstall(keep_data="--keep-data" in sys.argv)
     elif cmd == "fetch":
-        fetch(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
+        fetch(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None, sys.argv[4] if len(sys.argv) > 4 else None)
     elif cmd == "chains":
         chains()
+    elif cmd == "benefits":
+        from . import credit_sources
+        credit_sources.refresh_due(force=True)
     else:
         raise SystemExit(__doc__)
 
