@@ -15,14 +15,39 @@
   downloads.append(downloadsLabel,downloadsPath);
   const last = el('div','sal-local-last'); const detail = el('details','sal-local-details');
   const summary = el('summary'); const rows = el('div','sal-local-rows'); detail.append(summary,rows);
+  const activity=el('div','sal-local-activity');
   const outcome=el('div','sal-local-result'); const missingDetail=el('details','sal-local-missing');
   const missingSummary=el('summary'); const missingRows=el('div','sal-local-rows'); missingDetail.append(missingSummary,missingRows);
-  line.append(status,update,exit,size); bar.append(line,path,downloads,last,outcome,missingDetail,detail); document.body.append(bar);
+  line.append(status,update,exit,size); bar.append(line,activity,path,downloads,last,outcome,missingDetail,detail); document.body.append(bar);
   document.body.classList.add('sal-local-present');
   let pending=false, closing=false, active=false, seen=false, requestInFlight=false, previousFinished=0, wasActive=false;
   const step = {queued:['ממתין','Queued'],browser:['התקנת רכיב הורדה','Browser'],stores:['סניפים','Stores'],map:['מיקומים','Locations'],prices:['מחירים ומבצעים','Prices and offers'],index:['בניית קטלוג','Indexing'],deals:['מבצעים','Deals'],benefits:['הטבות אשראי','Credit benefits'],storage:['ניקוי אחסון','Storage cleanup']};
   async function api(url,method='GET') { const r=await fetch(url,{method,cache:'no-store'}); if(!r.ok) throw Error(r.status); return r.json(); }
+  let activityState=null;
+  function renderActivity() {
+    activity.replaceChildren();
+    if (!activityState) return;
+    const s=activityState, a=s.activity||{};
+    const chip=(label,value,busy=false,error=false)=>{
+      const node=el('span','sal-local-activity-chip',`${label}: ${value}`);
+      node.dataset.busy=String(busy); node.dataset.error=String(error);
+      activity.append(node);
+    };
+    const quiet=t('לא פעיל','Inactive');
+    chip(t('עדכון נתונים','Data update'),s.running?t('פעיל','Running'):quiet,!!s.running);
+    const pending=Number(a.photo_pending)||0, photos=Number(a.photos)||0;
+    chip(t('תמונות','Photos'),pending||photos?`${pending} ${t('בטיפול','pending')} · ${photos} ${t('בקשות פעילות','active requests')}`:quiet,!!(pending||photos));
+    const m=document.documentElement.dataset.salMapActivity||'none';
+    chip(t('מפה (לשונית זו)','Map (this tab)'),({loading:t('טוענת','Loading'),ready:t('נטענה','Loaded'),error:t('שגיאת טעינה','Load error'),none:t('לא נטענה','Not loaded')})[m]||quiet,m==='loading',m==='error');
+    for(const [key,he,en] of [['routes','מסלולים','Routes'],['addresses','כתובות','Addresses'],['hours','שעות פתיחה','Store hours']]) {
+      const count=Number(a[key])||0;
+      chip(t(he,en),count?`${count} ${t('בקשות פעילות','active requests')}`:quiet,!!count);
+    }
+    activity.title=t('פעילות שירותים מוכרים בזמן אמת; לא ניטור כל תעבורת הרשת','Live known service activity; not a full network monitor');
+  }
+  document.addEventListener('sal-map-activity',renderActivity);
   function render(s) {
+    activityState=s; renderActivity();
     seen=true; active=!!s.running;
     update.textContent=t('עדכן','Update'); exit.textContent=t('יציאה','Exit'); summary.textContent=t('פירוט קבצים ותיקיות','Files and folders');
     update.disabled=pending||active||s.closing||closing; exit.disabled=closing||s.closing;
@@ -60,7 +85,7 @@
   async function tick() {
     if(requestInFlight)return; requestInFlight=true;
     try { const s=await api('/api/local/state'); if(closing && !s.closing && s.progress?.error)closing=false; render(s); }
-    catch { if(seen){ status.textContent=closing?t('החיבור נסגר — להפעלה לחץ על הסמל בשולחן העבודה','Connection closed — use the desktop shortcut to reopen'):t('אין חיבור לשרת המקומי','Local server unavailable'); update.disabled=exit.disabled=true; } }
+    catch { if(seen){ activityState=null; renderActivity(); status.textContent=closing?t('החיבור נסגר — להפעלה לחץ על הסמל בשולחן העבודה','Connection closed — use the desktop shortcut to reopen'):t('אין חיבור לשרת המקומי','Local server unavailable'); update.disabled=exit.disabled=true; } }
     finally { requestInFlight=false; }
   }
   update.addEventListener('click',async()=>{

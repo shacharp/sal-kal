@@ -669,6 +669,7 @@ def public_state():
 
 
 def state():
+    from . import images, network_activity
     cfg = load()
     p, onboarded = _household()
     try:
@@ -685,7 +686,8 @@ def state():
             "places": len(_places(p)), "covered": len(cfg["covered"]), "stores": stores, "products": products,
             "last_run": cfg["last_run"], "next_run": None,
             "price_result": cfg.get("price_result"), "update_day": cfg.get("update_day"), "current_files": cfg.get("current_files"), "expected_files": cfg.get("expected_files"),
-            "closing": _exiting.is_set(), "disk": _disk()}
+            "closing": _exiting.is_set(), "disk": _disk(),
+            "activity": {**network_activity.snapshot(), "photo_pending": images.pending_count()}}
 
 
 def attach(app):

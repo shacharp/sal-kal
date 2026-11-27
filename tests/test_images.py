@@ -122,5 +122,19 @@ assert {code for name, code in calls if name == "fb"} == set(CODES) - {CODES[0]}
 assert images.Shufersal.product_code("7290004125400") == "4125400"
 assert images.Shufersal.product_code("7290112962546") == "7290112962546"
 assert images.Shufersal.product_code("59099710") == "59099710"
+# A page with many product cards cannot grow the on-demand queue without bound.
+from unittest.mock import patch
+with patch.object(images, "_thread", None), patch.object(images.threading, "Thread"):
+    batch = [str(7290000100000 + i) for i in range(400)]
+    images.want(["invalid", "123", "１２３４５６７８"] + batch + batch)
+    assert images._wanted.qsize() == images._wanted.maxsize == 256
+    assert len(images._asked) == 256
+    while not images._wanted.empty():
+        images._wanted.get_nowait(); images._wanted.task_done()
+    images._asked.clear()
+    images._retry_after[batch[0]] = time.monotonic() + 60
+    images.want([batch[0]])
+    assert images._wanted.empty()
+    images._retry_after.clear()
 shutil.rmtree(TMP)
 print("ok")

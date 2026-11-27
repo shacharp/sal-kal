@@ -525,9 +525,25 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') closeCart();
 
 // ---------------------------------------------------------------- product cards
 const PH = '<svg class="ph" viewBox="0 0 24 24" aria-hidden="true"><path class="ph-a" d="M4.6 9.6h14.8l-1.55 7.4a2.1 2.1 0 0 1-2.05 1.66H8.2A2.1 2.1 0 0 1 6.15 17z"/><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 9.6 10.5 5.8M15.5 9.6 13.5 5.8"/><path d="M4.6 9.6h14.8l-1.55 7.4a2.1 2.1 0 0 1-2.05 1.66H8.2A2.1 2.1 0 0 1 6.15 17z"/><path d="M9.8 12.6v2.8M14.2 12.6v2.8"/></g></svg>';
-// product photos come from Open Food Facts by barcode (through the server, cached); no photo → the placeholder stays
-// photos are synced to this server in bulk; every product list says which ones exist, so they load right away
-const photo = h => h.img ? `<img src="${esc(h.img)}" alt="" decoding="async" onerror="this.remove()">` : '';
+// Local catalogue photos are requested on demand, through the same-origin server only.
+const photo = h => !h.img ? '' : /^\/api\/photo\/[0-9]{8,14}$/.test(h.img)
+  ? `<img src="${esc(h.img)}" data-sal-photo="${esc(h.img)}" alt="" decoding="async" loading="lazy" style="visibility:hidden">`
+  : `<img src="${esc(h.img)}" alt="" decoding="async" onerror="this.remove()">`;
+const photoRetryDelays = [10000, 20000, 40000, 60000, 90000];
+document.addEventListener('load', e => {
+  const img = e.target;
+  if (img instanceof HTMLImageElement && img.dataset.salPhoto) img.style.visibility = 'visible';
+}, true);
+document.addEventListener('error', e => {
+  const img = e.target;
+  if (!(img instanceof HTMLImageElement) || !img.dataset.salPhoto) return;
+  const n = Number(img.dataset.salAttempt || 0);
+  if (n >= photoRetryDelays.length) { img.remove(); return; }
+  img.dataset.salAttempt = String(n + 1);
+  setTimeout(() => {
+    if (img.isConnected) img.src = img.dataset.salPhoto + '?attempt=' + (n + 1);
+  }, photoRetryDelays[n]);
+}, true);
 const catIcon = c => c.line
   ? `<span class="ci" aria-hidden="true"><i class="a" style="--m:url('${esc(c.accent)}')"></i><i class="l" style="--m:url('${esc(c.line)}')"></i></span>`
   : `<span class="cat-emoji">${c.icon}</span>`;
@@ -743,7 +759,10 @@ function loadMapLib() {
   });
 }
 async function mapStyle() {
-  mapBase = mapBase || await fetch('https://tiles.openfreemap.org/styles/positron').then(r => r.json());
+  mapBase = mapBase || await fetch('https://tiles.openfreemap.org/styles/positron', {credentials: 'omit', referrerPolicy: 'no-referrer'}).then(r => {
+    if (!r.ok) throw new Error('Map style HTTP ' + r.status);
+    return r.json();
+  });
   const st = structuredClone(mapBase), C = mapColors(), dark = isDark();
   st.layers = st.layers.filter(l => !/shield|airport|label_other|housenumber|poi|aeroway|railway|boundary|casing|pier|ice|glacier/.test(l.id) && l.type !== 'raster');
   for (const l of st.layers) {
@@ -917,25 +936,46 @@ async function updateMap() {
   renderMapInfo();
   if (mapData?.home) drawMapData();
 }
-let localMapRequested = false;
+let mapInitializing = false;
+// Per-tab render state, not a count of network sockets. No new map requests.
+function mapActivity(state) {
+  document.documentElement.dataset.salMapActivity = state;
+  document.dispatchEvent(new Event('sal-map-activity'));
+}
+function mapRetry() {
+  mapActivity('error');
+  const wrap = $('#map-wrap'), target = $('#map');
+  wrap.hidden = false;
+  if (target.querySelector('.local-map-button')) return;
+  const b = document.createElement('button');
+  b.type = 'button'; b.className = 'local-map-button';
+  b.textContent = document.documentElement.lang === 'en' ? 'Map unavailable — retry' : 'המפה לא נטענה — נסו שוב';
+  b.onclick = () => { b.remove(); if (map) { map.remove(); map = null; } mapBase = null; initMap(); };
+  target.append(b);
+}
 async function initMap() {
-  if (document.querySelector('link[href*="/static/local-control.css"]') && !localMapRequested) {
-    const target = $('#map');
-    if (!target.querySelector('.local-map-button')) {
-      const b = document.createElement('button');
-      b.type = 'button'; b.className = 'local-map-button';
-      b.textContent = document.documentElement.lang === 'en' ? 'Show map (external service)' : 'הצג מפה (שירות חיצוני)';
-      b.onclick = () => { localMapRequested = true; b.remove(); initMap(); };
-      target.append(b);
-    }
-    return;
-  }
+  if (mapInitializing) return;
   if (map) { map.resize(); return updateMap(); }
-  try { await loadMapLib(); } catch { $('#map-wrap').hidden = true; return; }
+  // Opening the map view permits map tiles, independently of manual price updates.
+  mapInitializing = true;
+  mapActivity('loading');
+  try {
+    await initMapOnce();
+  } catch (err) {
+    console.warn('Map initialization failed', err);
+    if (map) { map.remove(); map = null; }
+    if (!window.maplibregl) mapLib = null;
+    mapBase = null;
+    mapRetry();
+  } finally { mapInitializing = false; }
+}
+async function initMapOnce() {
+  $('#map-wrap').hidden = false;
+  $('#map').querySelector('.local-map-button')?.remove();
+  await loadMapLib();
   // Hebrew (right-to-left) labels need this shaping plugin, or the letters come out reversed
   if (maplibregl.getRTLTextPluginStatus() === 'unavailable') maplibregl.setRTLTextPlugin('/static/vendor/mapbox-gl-rtl-text.js', false);
-  const style = await mapStyle().catch(() => null);
-  if (!style) { $('#map-wrap').hidden = true; return; }
+  const style = await mapStyle();
   map = new maplibregl.Map({ container: 'map', style, center: [34.83, 32.07], zoom: 12, attributionControl: { compact: true },
                              cooperativeGestures: true, dragRotate: false, pitchWithRotate: false, touchPitch: false });
   const pin = document.createElement('div');
@@ -948,6 +988,12 @@ async function initMap() {
   wpin.innerHTML = '<svg viewBox="0 0 20 20" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3.5" y="6.5" width="13" height="9" rx="1.6"/><path d="M7.5 6.5V5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1.5M3.5 10.5h13"/></g></svg>';
   wpin.title = t('Work');
   workMarker = new maplibregl.Marker({ element: wpin }).setLngLat([34.83, 32.07]);
+  let resourceError = false;
+  map.on('dataloading', () => { mapActivity(resourceError ? 'error' : 'loading'); });
+  map.on('error', e => { resourceError = true; mapActivity('error'); console.warn('Map resource failed', e.error); if (map && !map.loaded()) mapRetry(); });
+  map.on('load', () => { if (!resourceError) $('#map').querySelector('.local-map-button')?.remove(); });
+  map.on('idle', () => { if (!resourceError) mapActivity('ready'); });
+  map.on('style.load', () => { if (!resourceError) mapActivity('loading'); });
   map.on('style.load', addOverlays);  // every style load (first one and theme switches) gets the overlays back
   updateMap();  // data doesn't wait for the map; it's drawn as soon as the overlays exist
   drawPins();

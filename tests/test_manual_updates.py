@@ -93,6 +93,7 @@ with tempfile.TemporaryDirectory(prefix='sal-manual-') as tmp:
             r=await c.get('/'); assert r.status_code==200 and 'local-control.js' in r.text
             assert (await c.get('/api/local/health')).json()=={'local':True}
             state=(await c.get('/api/local/state')).json(); assert state['next_run'] is None and not state['running']
+            assert state['activity'] == dict.fromkeys(('photos','routes','addresses','hours','photo_pending'), 0)
             for ep in ('/api/local/start','/api/local/exit'):
                 assert (await c.post(ep,headers={'Origin':'https://outside.example'})).status_code==403
                 assert (await c.post(ep)).status_code==403

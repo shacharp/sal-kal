@@ -15,10 +15,13 @@ import logging
 import os
 import stat
 import queue as queue_mod
+from collections import OrderedDict
 import threading
 import time
 import urllib.error
 import urllib.request
+
+from . import network_activity
 
 import base64
 import hashlib
@@ -210,7 +213,7 @@ class Source:
         self.wait()
         req = urllib.request.Request(photo_url_check(url), headers={"User-Agent": UA, **self.headers})
         try:
-            with urllib.request.build_opener(PhotoRedirect()).open(req, timeout=timeout) as r:
+            with network_activity.request("photos"), urllib.request.build_opener(PhotoRedirect()).open(req, timeout=timeout) as r:
                 photo_url_check(r.geturl())
                 raw = r.read(MAX_PHOTO_BYTES + 1)
                 if len(raw) > MAX_PHOTO_BYTES:
@@ -502,11 +505,19 @@ def run(con, minutes=50, srcs=None):
 
 
 # ---------------------------------------------------------------- on demand (inside the web server)
-_wanted = queue_mod.Queue()
+_wanted = queue_mod.Queue(maxsize=256)
 _asked = set()
+_retry_after = OrderedDict()
+_RETRY_SECONDS = 600
 _thread = None
 _lock = threading.Lock()
 _srcs = None
+
+
+def pending_count():
+    """Number of requested products queued or being processed, not HTTP requests."""
+    with _lock:
+        return len(_asked)
 
 
 def want(codes):
@@ -515,37 +526,61 @@ def want(codes):
     global _thread
     with _lock:
         for code in codes:
-            if not code or not code.isdigit() or not 8 <= len(code) <= 14 or code in _asked \
-                    or os.path.exists(photo_path(code)):
+            if (not code or not re.fullmatch(r"[0-9]{8,14}", code) or code in _asked
+                    or os.path.exists(photo_path(code)) or _retry_after.get(code, 0) > time.monotonic()):
                 continue
-            if len(_asked) > 200000:  # a long-running server: forget, rather than grow
-                _asked.clear()
+            try:
+                _wanted.put_nowait(code)
+            except queue_mod.Full:
+                break
             _asked.add(code)
-            _wanted.put(code)
         if not _wanted.empty() and (_thread is None or not _thread.is_alive()):
             _thread = threading.Thread(target=_work, name="photos-on-demand", daemon=True)
             _thread.start()
 
 
 def _work():
-    global _srcs
+    global _srcs, _thread
     _srcs = _srcs or sources()
     while True:
         try:
             code = _wanted.get(timeout=60)
         except queue_mod.Empty:
-            return
-        if os.path.exists(photo_path(code)):
+            with _lock:
+                if _wanted.empty():
+                    _thread = None
+                    return
             continue
-        tried = load_missing().get(code, {})
-        for src in sorted(_srcs, key=lambda s: s.resting()):
-            if src.name in tried or src.resting():
-                continue
-            res, data = src.fetch(code)
-            if res == OK and save_photo(code, data, src.white):
-                break
-            if res == SLOW:
-                src.slow_down()
+        saved = False
+        try:
+            saved = os.path.exists(photo_path(code))
+            if not saved:
+                tried = load_missing().get(code, {})
+                for src in sorted(_srcs, key=lambda s: s.resting()):
+                    if src.name in tried or src.resting():
+                        continue
+                    try:
+                        res, data = src.fetch(code)
+                        if res == OK and save_photo(code, data, src.white):
+                            saved = True
+                            break
+                        if res == SLOW:
+                            src.slow_down()
+                    except Exception:
+                        log.debug("on-demand photo failed: %s", src.name, exc_info=True)
+        except Exception:
+            log.debug("on-demand photo worker failed for one product", exc_info=True)
+        finally:
+            with _lock:
+                _asked.discard(code)
+                if not saved:
+                    _retry_after[code] = time.monotonic() + _RETRY_SECONDS
+                    _retry_after.move_to_end(code)
+                    while len(_retry_after) > 4096:
+                        _retry_after.popitem(last=False)
+                else:
+                    _retry_after.pop(code, None)
+            _wanted.task_done()
 
 
 def main():

@@ -21,3 +21,8 @@
 .sal-local-result[data-result=partial],.sal-local-result[data-result=error] { color:#a66500; font-weight:600; }
 .sal-local-result[data-result=complete] { color:#176c4c; }
 .sal-local-missing summary { cursor:pointer; }
+
+.sal-local-activity { display:flex; flex-wrap:wrap; gap:4px 8px; margin:3px 0; }
+.sal-local-activity-chip { border:1px solid var(--line,#bfc7c0); border-radius:5px; padding:1px 5px; font-size:11px; }
+.sal-local-activity-chip[data-busy=true] { border-color:#b78b35; font-weight:600; }
+.sal-local-activity-chip[data-error=true] { border-color:#b45454; font-weight:600; }

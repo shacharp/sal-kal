@@ -22,6 +22,8 @@ import time
 import urllib.parse
 import urllib.request
 
+from . import network_activity
+
 from . import db as dbmod
 from . import geo
 from . import guard
@@ -167,7 +169,7 @@ def title(s):
 def _fetch(rid):
     url = f"{API}?{urllib.parse.urlencode({'resource_id': rid, 'limit': 100000})}"
     req = urllib.request.Request(url, headers={"User-Agent": geo.UA})
-    with urllib.request.urlopen(req, timeout=90) as r:
+    with network_activity.request("addresses"), urllib.request.urlopen(req, timeout=90) as r:
         d = json.load(r)
     if not d.get("success"):
         raise RuntimeError(f"data.gov.il: {rid} failed")
@@ -304,7 +306,7 @@ def _nominatim(endpoint, params):
             time.sleep(wait)
         try:
             url = f"{NOMINATIM}/{endpoint}?{urllib.parse.urlencode({**params, 'format': 'jsonv2', 'addressdetails': 1, 'accept-language': 'he'})}"
-            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": geo.UA}), timeout=20) as r:
+            with network_activity.request("addresses"), urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": geo.UA}), timeout=20) as r:
                 return json.load(r)
         finally:
             _last_call[0] = time.time()
@@ -370,7 +372,7 @@ def _govmap(text):
     body = json.dumps({"apiKey": key, "searchText": text, "language": "he", "maxResults": 8, "isAccurate": False}).encode()
     req = urllib.request.Request(GOVMAP, data=body, headers={"Content-Type": "application/json", "Origin": base,
                                                              "Referer": base + "/", "User-Agent": geo.UA})
-    with urllib.request.urlopen(req, timeout=15) as r:
+    with network_activity.request("addresses"), urllib.request.urlopen(req, timeout=15) as r:
         return json.load(r)
 
 

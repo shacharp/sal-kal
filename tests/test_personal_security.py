@@ -53,6 +53,31 @@ with tempfile.TemporaryDirectory(prefix="sal-local-sec-") as tmp:
             csp = r.headers["content-security-policy"]
             assert "https://challenges.cloudflare.com" not in csp and "frame-src 'none'" in csp
             assert (await c.get("/api/local/state")).status_code == 200
+            # Missing images for visible local cards are same-origin, catalogue-only and bounded by the worker.
+            barcode = '7290000000003'
+            photo_db = server.con()
+            photo_db.execute("INSERT INTO products(key,code,name,scope,store_count) VALUES(?,?,?,?,?)", (barcode,barcode,'test photo','global',1))
+            photo_db.commit()
+            assert server._img(barcode) == '/api/photo/' + barcode
+            with patch.object(server, 'want_photos') as requested:
+                pending = await c.get('/api/photo/' + barcode)
+                assert pending.status_code == 404 and pending.headers['cache-control'] == 'no-store'
+                requested.assert_called_once_with([barcode])
+                for unknown in ('7290000000004', 'abc', '123'):
+                    assert (await c.get('/api/photo/' + unknown)).status_code == 404
+                assert (await c.get('/api/photo/' + barcode, headers={'Sec-Fetch-Site':'cross-site'})).status_code == 403
+                requested.assert_called_once_with([barcode])
+            path = Path(server.photo_path(barcode))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            from PIL import Image
+            Image.new('RGB',(50,50),'red').save(path, 'WEBP')
+            with patch.object(server, 'want_photos') as requested:
+                cached = await c.get('/api/photo/' + barcode)
+                assert cached.status_code == 200 and cached.headers['content-type'] == 'image/webp'
+                assert server._img(barcode) == '/photos/' + barcode + '.webp'
+                requested.assert_not_called()
+            path.unlink()
+            assert "connect-src 'self' https://tiles.openfreemap.org;" in csp
             assert "geolocation=()" in r.headers["permissions-policy"]
             assert (await c.get("/api/places/reverse?lat=32.1&lon=34.8")).status_code == 403
             alt = await c.get("/api/places/locate?town=100&street=42&number=7")

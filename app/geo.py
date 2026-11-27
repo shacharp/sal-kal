@@ -16,6 +16,8 @@ import time
 import urllib.parse
 import urllib.request
 
+from . import network_activity
+
 from . import db as dbmod
 from . import guard, privacy
 
@@ -31,7 +33,7 @@ def lookup(q, limit=1):
     params = urllib.parse.urlencode({"q": q, "format": "jsonv2", "countrycodes": "il", "limit": limit,
                                      "accept-language": "he", "addressdetails": 1})
     req = urllib.request.Request(f"{URL}?{params}", headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=20) as r:
+    with network_activity.request("addresses"), urllib.request.urlopen(req, timeout=20) as r:
         return json.load(r)
 
 
@@ -56,7 +58,7 @@ def towns(con, fetch=False):
     if fetch and not con.execute("SELECT 1 FROM towns LIMIT 1").fetchone():
         try:
             req = urllib.request.Request(TOWNS_URL, headers={"User-Agent": UA})
-            with urllib.request.urlopen(req, timeout=60) as r:
+            with network_activity.request("addresses"), urllib.request.urlopen(req, timeout=60) as r:
                 recs = json.load(r)["result"]["records"]
             con.executemany("INSERT OR REPLACE INTO towns VALUES(?,?)",
                             [(int(x["סמל_ישוב"]), x["שם_ישוב"].strip()) for x in recs
@@ -131,7 +133,7 @@ def fetch_town_points(path=TOWN_POINTS):
     from .places import _itm_to_wgs84  # places imports this module
     req = urllib.request.Request(f"https://data.gov.il/api/3/action/datastore_search?resource_id={POINTS_RID}&limit=5000",
                                  headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=60) as r:
+    with network_activity.request("addresses"), urllib.request.urlopen(req, timeout=60) as r:
         recs = json.load(r)["result"]["records"]
     pts = {}
     for x in recs:
@@ -369,7 +371,7 @@ def _osrm(home, dests):
     """Typical drive minutes (no live traffic) from the free OSRM demo server."""
     pts = ";".join(f"{lon:.5f},{lat:.5f}" for lat, lon in [home] + dests)
     req = urllib.request.Request(f"{OSRM}{pts}?sources=0", headers={"User-Agent": UA})
-    with guard.outside("osrm"), urllib.request.urlopen(req, timeout=20) as r:
+    with guard.outside("osrm"), network_activity.request("routes"), urllib.request.urlopen(req, timeout=20) as r:
         row = json.load(r)["durations"][0][1:]
     return [round(s / 60) if s is not None else None for s in row]
 
@@ -382,7 +384,7 @@ def _google(home, dests, key):
     req = urllib.request.Request(GOOGLE, data=body, headers={
         "Content-Type": "application/json", "X-Goog-Api-Key": key,
         "X-Goog-FieldMask": "originIndex,destinationIndex,duration,condition"})
-    with guard.outside("google"), urllib.request.urlopen(req, timeout=20) as r:  # billed per use: a daily cap
+    with guard.outside("google"), network_activity.request("routes"), urllib.request.urlopen(req, timeout=20) as r:  # billed per use: a daily cap
         els = json.load(r)
     out = [None] * len(dests)
     for e in els:
@@ -403,7 +405,7 @@ def route(home, dest):
         return hit[0]
     pts = f"{home[1]:.5f},{home[0]:.5f};{dest[1]:.5f},{dest[0]:.5f}"
     req = urllib.request.Request(f"{OSRM_ROUTE}{pts}?overview=full&geometries=geojson", headers={"User-Agent": UA})
-    with guard.outside("osrm"), urllib.request.urlopen(req, timeout=20) as r:
+    with guard.outside("osrm"), network_activity.request("routes"), urllib.request.urlopen(req, timeout=20) as r:
         rt = json.load(r)["routes"][0]
     out = {"coords": [[round(x, 5), round(y, 5)] for x, y in rt["geometry"]["coordinates"]],
            "minutes": round(rt["duration"] / 60), "km": round(rt["distance"] / 1000, 1)}
@@ -433,7 +435,7 @@ def _overpass(q):
     for url in OVERPASS:  # public servers; the first is often busy
         try:
             req = urllib.request.Request(url, data=urllib.parse.urlencode({"data": q}).encode(), headers={"User-Agent": UA})
-            with urllib.request.urlopen(req, timeout=30) as r:  # a busy server queues for ages: give up, retry later
+            with network_activity.request("hours"), urllib.request.urlopen(req, timeout=30) as r:  # a busy server queues for ages: give up, retry later
                 els = json.load(r)["elements"]
             break
         except Exception as e:

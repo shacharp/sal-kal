@@ -599,7 +599,29 @@ app.mount("/photos", StaticFiles(directory=PHOTO_DIR), name="photos")  # filled 
 
 
 def _img(code):
-    return f"/photos/{code}.webp" if code and code.isdigit() and os.path.exists(photo_path(code)) else None
+    if not code or not re.fullmatch(r"[0-9]{1,40}", code):
+        return None
+    if os.path.exists(photo_path(code)):
+        return f"/photos/{code}.webp"
+    # A local catalogue can start empty: let visible product cards request missing photos.
+    if private_policy.enabled() and re.fullmatch(r"[0-9]{8,14}", code):
+        return f"/api/photo/{code}"
+    return None
+
+
+@app.get("/api/photo/{code}")
+def local_photo(code: str):
+    if not private_policy.enabled() or not re.fullmatch(r"[0-9]{8,14}", code):
+        raise HTTPException(404, "photo not found")
+    # Only real catalogue barcodes may trigger outbound requests; never accept a URL.
+    if not con().execute("SELECT 1 FROM products WHERE key=? AND code=? AND scope='global'", (code, code)).fetchone():
+        raise HTTPException(404, "photo not found")
+    path = photo_path(code)
+    if os.path.isfile(path):
+        return FileResponse(path, media_type="image/webp", headers={"Cache-Control": "no-store"})
+    want_photos([code])
+    # The browser retries visible cards for a bounded time while the worker fetches.
+    return Response(status_code=404, headers={"Cache-Control": "no-store"})
 
 
 # ---------------------------------------------------------------- status
