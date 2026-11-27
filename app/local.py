@@ -13,7 +13,7 @@ start-at-login entry, and `uninstall` removes those too.
 Commands: python -m app.local serve | open | install | stop | uninstall [--keep-data] | fetch <types> [regex]
 """
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 import logging
 import logging.handlers
 import math
@@ -242,6 +242,32 @@ def _regex(stores, day=None):
     return f"(?i)(?:price|promo)full(?:{'|'.join(alts)})" + (f"{day}(?:[-_]?[0-9]{{4,6}})?(?=\\.|$)" if day else "")
 
 
+def _missing_regex(missing, day):
+    """Match only the missing file types for their respective stores."""
+    parts = []
+    for kind in ("pricefull", "promofull"):
+        stores = [(c, n) for k, c, n in missing if k == kind]
+        if stores:
+            parts.append(_regex(stores, day).removeprefix("(?i)").replace("(?:price|promo)full", kind, 1))
+    return "(?i)(?:" + "|".join(parts) + ")" if parts else r"(?!)"
+
+
+def _expected(want):
+    return {(kind, c, n) for c, n in want for kind in ("pricefull", "promofull")}
+
+
+def _price_result(con, day, want, got, failed=False):
+    expected = _expected(want)
+    missing = expected - got
+    names = {(r[0], r[1]): (r[2], r[3]) for r in con.execute("SELECT chain_id, store_id, name, city FROM stores")}
+    chains = dict((r[0], r[1]) for r in con.execute("SELECT chain_id, name_he FROM chains"))
+    return {"day": day, "finished": int(time.time()), "status": "error" if failed else "partial" if missing else "complete",
+            "current": len(expected & got), "expected": len(expected),
+            "missing": [{"kind": k, "chain": c, "store": n, "chain_name": chains.get(c) or c,
+                         "name": names.get((c, n), (None, None))[0], "city": names.get((c, n), (None, None))[1]}
+                        for k, c, n in sorted(missing)]}
+
+
 class Pipeline:
     """One worker, no timer: a user request is the only trigger for bulk updates."""
 
@@ -378,26 +404,77 @@ class Pipeline:
         day = time.strftime("%Y%m%d")
         self._step("prices", total=2 * len(want))
         self._prune()
-        self._set(done=len(self._today_files(day, set(want))), day=day)
-        stop = threading.Event()
-        watcher = threading.Thread(target=self._count_price_files, args=(day, set(want), stop), daemon=True)
-        watcher.start()
+        want_set = set(want)
+        got_before = self._today_files(day, want_set)
+        self._set(done=len(got_before), day=day)
+        cfg = load()
+        previous = cfg.get("price_result") or {}
+        retry = previous.get("day") == day and previous.get("status") in ("partial", "error")
+        if not previous and cfg.get("update_day") == day:
+            retry = (cfg.get("current_files") or 0) < (cfg.get("expected_files") or 0)
+        missing = _expected(want_set) - got_before
+        self._set(retry_missing=retry)
+        code = 0
+        if not retry or missing:
+            stop = threading.Event()
+            watcher = threading.Thread(target=self._count_price_files, args=(day, want_set, stop), daemon=True)
+            watcher.start()
+            try:
+                regex = _missing_regex(missing, day) if retry else _regex(want, day)
+                code, _ = _py("-m", "app.local", "fetch", "PRICE_FULL_FILE,PROMO_FULL_FILE", regex, day, timeout=2 * 3600)
+            finally:
+                stop.set()
+                watcher.join(timeout=5)
         try:
-            code, _ = _py("-m", "app.local", "fetch", "PRICE_FULL_FILE,PROMO_FULL_FILE", _regex(want, day), day, timeout=2 * 3600)
-        finally:
-            stop.set()
-            watcher.join(timeout=5)
-        self._index()
+            self._index()
+        except Exception:
+            result = _price_result(_con(), day, want_set, self._today_indexed(day, want_set), failed=True)
+            save(price_result=result, update_day=day, expected_files=result["expected"], current_files=result["current"])
+            raise
+        got = self._today_indexed(day, want_set)
+        result = _price_result(_con(), day, want_set, got, failed=bool(code))
+        complete = [(c, n) for c, n in want if ("pricefull", c, n) in got and ("promofull", c, n) in got]
+        save(price_result=result, update_day=day, expected_files=result["expected"], current_files=result["current"],
+             covered=[list(x) for x in complete])
+        log.info("price update %s: %d/%d; missing=%s", result["status"], result["current"], result["expected"],
+                 [(x["kind"], x["chain"], x["store"]) for x in result["missing"]])
         if code:
             raise RuntimeError("price download failed; available files indexed")
         self._step("deals")
-        _py("-m", "app.deals", timeout=30 * 60)
-        _py("-m", "app.geo", "--budget", "100", timeout=10 * 60)
-        got = self._today_indexed(day, set(want))
-        complete = [(c, n) for c, n in want if ("pricefull", c, n) in got and ("promofull", c, n) in got]
-        save(last_run=int(time.time()), covered=[list(x) for x in complete], update_day=day,
-             expected_files=2 * len(want), current_files=len(got), **({"phase": "ready"} if first else {}))
+        for args, timeout in [(("-m", "app.deals"), 30 * 60), (("-m", "app.geo", "--budget", "100"), 10 * 60)]:
+            code, _ = _py(*args, timeout=timeout)
+            if code:
+                raise RuntimeError("post-processing failed; indexed prices retained")
+        self._step("storage")
+        self._maintain_storage()
+        save(last_run=int(time.time()), **({"phase": "ready"} if first else {}))
         self._set(step=None, stores=len(want), current_files=len(got), expected_files=2 * len(want), day=day)
+
+    def _maintain_storage(self):
+        """Bound derived market history; do not touch user.db or pending downloads."""
+        from .images import prune_photo_cache
+        prune_photo_cache()
+        con = _con()
+        cutoff = int((datetime.now() - timedelta(days=30)).strftime("%Y%m%d"))
+        with con:
+            # Keep the price in effect at the start of the retained period. Do not
+            # resurrect ended series, or overwrite an actual change on the boundary.
+            con.execute("""INSERT OR IGNORE INTO price_history(key,chain_id,day,mn,mx,n)
+                SELECT h.key,h.chain_id,?,h.mn,h.mx,h.n FROM price_history h
+                JOIN (SELECT key,chain_id,max(day) AS day FROM price_history WHERE day<? GROUP BY key,chain_id) old
+                ON h.key=old.key AND h.chain_id=old.chain_id AND h.day=old.day WHERE h.mn IS NOT NULL""", (cutoff, cutoff))
+            con.execute("DELETE FROM price_history WHERE day<?", (cutoff,))
+            con.execute("DELETE FROM price_moves WHERE day<?", (cutoff,))
+            con.execute("UPDATE settings SET value=? WHERE key='history_since' AND CAST(value AS INTEGER)<?", (str(cutoff), cutoff))
+        pages = con.execute("PRAGMA main.freelist_count").fetchone()[0]
+        page_size = con.execute("PRAGMA main.page_size").fetchone()[0]
+        # VACUUM needs temporary space; only reclaim a meaningful amount.
+        if pages * page_size >= 50_000_000 and shutil.disk_usage(ROOT).free > 2 * _size(DATA / "basket.db") + 5_000_000_000:
+            try:
+                con.execute("VACUUM main")
+                con.execute("PRAGMA main.wal_checkpoint(TRUNCATE)")
+            except Exception:
+                log.exception("optional database compaction failed")
 
     def _index(self):
         self._step("index")
@@ -607,7 +684,7 @@ def state():
             "autostart": cfg["autostart"], "os": SYSTEM, "folder": str(ROOT), "onboarded": onboarded,
             "places": len(_places(p)), "covered": len(cfg["covered"]), "stores": stores, "products": products,
             "last_run": cfg["last_run"], "next_run": None,
-            "update_day": cfg.get("update_day"), "current_files": cfg.get("current_files"), "expected_files": cfg.get("expected_files"),
+            "price_result": cfg.get("price_result"), "update_day": cfg.get("update_day"), "current_files": cfg.get("current_files"), "expected_files": cfg.get("expected_files"),
             "closing": _exiting.is_set(), "disk": _disk()}
 
 

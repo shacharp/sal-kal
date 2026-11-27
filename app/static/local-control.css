@@ -1,0 +1,23 @@
+.sal-local-present { padding-bottom: var(--sal-local-control-height,180px) !important; }
+.sal-local-control { position:fixed; inset-inline:0; bottom:0; z-index:64; padding:7px 14px; background:var(--surface,#fff); color:var(--ink,#202721); border-top:1px solid var(--line,#bfc7c0); font:13px/1.45 system-ui,sans-serif; box-shadow:0 -3px 12px #0001; }
+.sal-local-line { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.sal-local-control button,.local-map-button { font:inherit; cursor:pointer; border:1px solid #6d8577; border-radius:6px; padding:4px 12px; color:var(--ink,#202721); background:var(--surface,#fff); }
+.sal-local-control button:disabled { opacity:.5; cursor:default; }
+.sal-local-control .sal-local-update { background:#176c4c; color:white; }
+.sal-local-status[data-active=true] { color:#99701a; }
+.sal-local-path { display:block; overflow-wrap:anywhere; text-align:start; font-size:11px; }
+.sal-local-last { overflow-wrap:anywhere; }
+.sal-local-details summary { cursor:pointer; }
+.sal-local-rows { max-height:30vh; overflow:auto; }
+.sal-local-file { display:flex; justify-content:space-between; align-items:baseline; gap:10px; border-top:1px solid var(--line,#ddd); padding:3px 0; }
+.sal-local-file code { overflow-wrap:anywhere; font-size:11px; }
+.sal-local-file span { white-space:nowrap; }
+.local-map-button { position:relative; z-index:1; margin:12px; }
+@media(max-width:700px){.sal-local-present{padding-bottom:var(--sal-local-control-height,245px)!important}.sal-local-control{font-size:12px}.sal-local-size{flex-basis:100%}}
+
+.sal-local-downloads { overflow-wrap:anywhere; }
+.sal-local-downloads code { font-size:11px; unicode-bidi:isolate; }
+
+.sal-local-result[data-result=partial],.sal-local-result[data-result=error] { color:#a66500; font-weight:600; }
+.sal-local-result[data-result=complete] { color:#176c4c; }
+.sal-local-missing summary { cursor:pointer; }

@@ -13,6 +13,7 @@ import io
 import json
 import logging
 import os
+import stat
 import queue as queue_mod
 import threading
 import time
@@ -35,6 +36,8 @@ MISSING = os.path.join(PHOTO_DIR, "missing.json")
 MISS_DAYS = 30
 MAX_PHOTO_BYTES = 8 * 1024 * 1024
 MAX_PHOTO_PIXELS = 12_000_000
+PHOTO_CACHE_BYTES = 100_000_000
+_cache_lock = threading.Lock()
 PHOTO_HOSTS = frozenset({"m.pricez.co.il", "superpharmstorage.blob.core.windows.net",
     "d226b0iufwcjmj.cloudfront.net", "www.tivtaam.co.il", "img.rami-levy.co.il",
     "chp.co.il", "www.shufersal.co.il", "res.cloudinary.com"})
@@ -81,6 +84,39 @@ def cutout(im, cutoff=250, size=360):
     return out.crop(box) if box else out
 
 
+def _prune_photo_cache(limit):
+    files = []
+    try:
+        root_stat = os.lstat(PHOTO_DIR)
+        if stat.S_ISLNK(root_stat.st_mode) or getattr(root_stat, "st_file_attributes", 0) & 0x400:
+            return
+        with os.scandir(PHOTO_DIR) as entries:
+            for e in entries:
+                if not re.fullmatch(r"[0-9]{1,40}\.webp", e.name):
+                    continue
+                st = e.stat(follow_symlinks=False)
+                if stat.S_ISREG(st.st_mode) and not getattr(st, "st_file_attributes", 0) & 0x400:
+                    files.append((st.st_mtime, st.st_size, e.path))
+    except OSError:
+        return
+    total = sum(f[1] for f in files)
+    for _, size, path in sorted(files):
+        if total <= limit:
+            break
+        try:
+            os.unlink(path)
+            total -= size
+            with _lock:
+                _asked.discard(os.path.basename(path).removesuffix(".webp"))
+        except OSError:
+            continue
+
+
+def prune_photo_cache(limit=PHOTO_CACHE_BYTES):
+    with _cache_lock:
+        _prune_photo_cache(limit)
+
+
 def save_photo(code, data, white=True):
     """Decode, cut the white background away (studio shots) or just shrink, and save as WebP. False if not an image."""
     try:
@@ -110,7 +146,10 @@ def save_photo(code, data, white=True):
     os.makedirs(PHOTO_DIR, exist_ok=True)
     tmp = f"{photo_path(code)}.{os.getpid()}.{threading.get_ident()}.tmp"
     out.save(tmp, "WEBP", quality=86)
-    os.replace(tmp, photo_path(code))
+    with _cache_lock:
+        os.replace(tmp, photo_path(code))
+        if os.environ.get("SAL_LOCAL") == "1":
+            _prune_photo_cache(PHOTO_CACHE_BYTES)
     return True
 
 
