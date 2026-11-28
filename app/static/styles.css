@@ -2119,3 +2119,7 @@ input[type="checkbox"]:not([switch]):disabled { opacity: .45; cursor: not-allowe
 .estimate-basket ol { margin-block: 6px; padding-inline-start: 24px; }
 .estimate-basket li { padding: 5px 0; border-bottom: 1px solid var(--line); }
 .estimate-basket li strong { float: inline-end; }
+
+.where-mode:has([data-area="polygon"]) { flex-wrap: wrap; }
+@media (max-width: 720px) { .where-mode:has([data-area="polygon"]) { grid-template-columns: repeat(3, minmax(0,1fr)); } .where-mode:has([data-area="polygon"]) button { white-space:normal; padding-inline:5px; } }
+.polygon-editor footer { flex-wrap:wrap; gap:8px; }

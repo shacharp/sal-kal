@@ -31,7 +31,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 
 from . import db as dbmod
-from . import auth, backfill, board, botcheck, branch_review, catalog, commute, credit_sources, engine, geo, guard, places, reports, stats, trust
+from . import auth, backfill, board, botcheck, branch_review, catalog, commute, credit_sources, engine, geo, guard, places, reports, shopping_area, stats, trust
 from . import privacy as private_policy
 from .images import PHOTO_DIR, photo_path, want as want_photos
 from .chains import BRAND_HE, chain_name, clean_place, walk_in
@@ -833,15 +833,17 @@ def _near_stores(c):
     if way is not None:
         doors = _doors(c)
         return {sk: round(v[0], 1) for sk, v in way.items() if sk in doors}
-    k = (home["lat"], home["lon"], max_km, int(time.time() // 600))
+    polygon = shopping_area.active(p)
+    k = (home["lat"], home["lon"], max_km, json.dumps(polygon), int(time.time() // 600))
     near = _near_cache.get(k)  # read once: another request may clear the cache
     if near is None:
         doors = _doors(c)
         near = {}
+        exact = geo.exact_stores(c) if polygon is not None else set()
         for sk, (lat, lon) in geo.store_coords(c).items():
             if sk in doors:  # web shops, apps' listings and warehouses have no door to walk into
                 d = geo.km(home["lat"], home["lon"], lat, lon)
-                if d <= float(max_km or 15):
+                if (shopping_area.includes(polygon, (lat, lon), sk in exact) if polygon is not None else d <= float(max_km or 15)):
                     near[sk] = round(d, 1)
         if len(_near_cache) > 200:  # one entry per address + distance in use
             _near_cache.clear()
@@ -1115,7 +1117,7 @@ def _list_key(c, p, q):
     """What a list depends on: the query, where you shop (prices near you; on the way, the route), club deals, and the
     data (new prices, a new check of them, new deals: each makes a new key)."""
     way = _commuting(p)
-    where = [p.get("home"), p.get("max_km"), bool(p.get("club")), p.get("personal"), p.get("work") if way else None,
+    where = [p.get("home"), p.get("max_km"), shopping_area.active(p), bool(p.get("club")), p.get("personal"), p.get("work") if way else None,
              [p.get("travel"), _detour(p)] if way else None]
     ver = [engine.get_setting(c, "deals_version", 0), _confirmed_through(c),
            c.execute("SELECT max(last_price_ts) FROM stores").fetchone()[0]]
@@ -1293,12 +1295,13 @@ def deals(kind: str = "biggest", keys: str = "", limit: int = 12, skip_basket: i
         kind = "mine"
     basket = tuple(sorted(mine()))[:500] if skip_basket else ()
     _, way = _way(c, p)
-    nearby = bool(home and max_km) or way is not None  # the nearby stores are joined below, current ones only
+    polygon = shopping_area.active(p)
+    nearby = bool(home and (max_km or polygon)) or way is not None  # the nearby stores are joined below, current ones only
     live, live_args, sig = _live_deals(c, stores=not nearby)
     checked, cutoff = _confirmed_through(c), trust.fresh_cutoff()
     fresh = {(r[0], r[1]) for r in c.execute("SELECT chain_id, store_id FROM stores WHERE last_price_ts >= ? AND promo_full_ts >= ?",
                                               (cutoff, cutoff))}
-    ck = (engine.get_setting(c, "deals_version", 0), kind, json.dumps(home), max_km, tuple(want), limit, sig, checked,
+    ck = (engine.get_setting(c, "deals_version", 0), kind, json.dumps(home), max_km, json.dumps(polygon), tuple(want), limit, sig, checked,
           hash(frozenset(fresh)) if nearby else 0, basket,
           json.dumps([p.get("work"), p.get("travel"), _detour(p)]) if way is not None else None)
     hit = _deals_cache.get(ck)  # (deals stay right until, cards); read once: other threads may clear the cache
@@ -1313,7 +1316,9 @@ def deals(kind: str = "biggest", keys: str = "", limit: int = 12, skip_basket: i
         c.execute("CREATE TEMP TABLE IF NOT EXISTS near(chain_id TEXT, store_id INTEGER, PRIMARY KEY(chain_id, store_id))")
         c.execute("DELETE FROM near")
         doors = _doors(c)  # a web shop's deal isn't a deal near you
+        exact = geo.exact_stores(c) if polygon is not None else set()
         c.executemany("INSERT INTO near VALUES(?,?)", [sk for sk in coords if sk in fresh and sk in doors and (
+            shopping_area.includes(polygon, coords[sk], sk in exact) if polygon is not None else
             sk in way if way is not None else dist(sk) <= float(max_km))])
         join = "JOIN near n ON n.chain_id=d.chain_id AND n.store_id=d.store_id"
     if not p.get("club") or p.get("personal") is not None:
@@ -1467,6 +1472,7 @@ def _branch_rows(c):
 
 def _personal_near(c, p, limit):
     home, max_km = p['home'], p.get('max_km')
+    polygon = shopping_area.active(p)
     path, way = _way(c, p)
     near = []
     for r in _branch_rows(c):
@@ -1476,13 +1482,16 @@ def _personal_near(c, p, limit):
         if way is not None and sk not in way:
             continue
         d = way[sk][0] if way is not None else geo.km(home['lat'], home['lon'], r['lat'], r['lon'])
-        if way is None and d > float(max_km or 15):
+        if polygon is not None:
+            if not shopping_area.includes(polygon, (r['lat'],r['lon']), r['precision'] in ('exact','manual')):
+                continue
+        elif way is None and d > float(max_km or 15):
             continue
         near.append({**r, 'km': round(d, 1), **({'at': way[sk][1]} if way is not None else {})})
     near.sort(key=lambda r: (r['km'], r['chain_id'], r['store_id']))
     counts = Counter(r['price_status'] for r in near)
     out = {'home': home, 'max_km': max_km, 'total': len(near), 'stores': near[:limit],
-           'price_counts': dict(counts), 'personal_branches': True}
+           'price_counts': dict(counts), 'personal_branches': True, 'polygon': polygon}
     if way is not None:
         out.update(max_km=None, work=p['work'], travel=p.get('travel') or 'car', detour_km=_detour(p),
                    route={k: path[k] for k in ('coords', 'minutes', 'km', 'straight')})
@@ -1492,6 +1501,13 @@ def _personal_near(c, p, limit):
 def _branch_local_only():
     if not private_policy.enabled():
         raise HTTPException(404, 'local only')
+
+
+@app.get('/api/local/polygon-stores')
+def polygon_stores():
+    _branch_local_only()
+    return {'stores': [{k:r[k] for k in ('chain_id','store_id','chain','name','lat','lon','precision','price_status')}
+                       for r in _branch_rows(con()) if r['kind']=='shop' and r['lat'] is not None][:10000]}
 
 
 @app.get('/api/local/branch-reviews')
@@ -1509,7 +1525,8 @@ def branch_reviews(q: str = '', mode: str = 'pending'):
             continue
         d = geo.km(home['lat'], home['lon'], r['lat'], r['lon']) if home and r['lat'] is not None else None
         # Uncertain locations can be candidates even outside the chosen radius: their town may overlap it.
-        candidate = bool(home and (d is not None and d <= float(p.get('max_km') or 15)
+        polygon = shopping_area.active(p)
+        candidate = bool(home and (d is not None and (shopping_area.contains(polygon,r['lat'],r['lon']) if polygon is not None else d <= float(p.get('max_km') or 15))
                          or r['precision'] in ('town', 'missing') and geo.in_town((home['lat'], home['lon']), r['town'])))
         if id_pair:
             if (r['chain_id'], r['store_id']) != (id_pair[1], int(id_pair[2])):
@@ -1741,13 +1758,15 @@ def watch_list():
     # No route/geocoder HTTP requests and no unconfirmed shelf prices.
     p = prefs()
     home, radius = p.get('home'), float(p.get('max_km') or 15)
+    polygon = shopping_area.active(p)
     near = {}
     if home and rows:
         doors = _doors(c)
+        exact = geo.exact_stores(c) if polygon is not None else set()
         for sk, (lat, lon) in geo.store_coords(c).items():
             if sk in doors:
                 d = geo.km(home['lat'], home['lon'], lat, lon)
-                if d <= radius:
+                if (shopping_area.includes(polygon,(lat,lon),sk in exact) if polygon is not None else d <= radius):
                     near[sk] = round(d, 1)
     existing = [r for r in rows if r['name'] is not None]
     _enrich(c, existing, near=near)
@@ -1755,7 +1774,7 @@ def watch_list():
     items = [{k: r.get(k) for k in ('key','target','name','code','manufacturer','is_weighted','near')}
              for r in rows]
     return {'items': items, 'has_location': bool(home), 'radius': radius,
-            'scope': 'around_start', 'limit': WATCH_LIMIT}
+            'scope': 'polygon' if polygon is not None else 'around_start', 'limit': WATCH_LIMIT}
 
 
 @app.put("/api/personal/watch")
@@ -2043,13 +2062,15 @@ def _request_prefs(raw):
     the map doesn't show. A request only picks among the saved places (at, from, to)."""
     out = {}
     for k, v in (raw.items() if isinstance(raw, dict) else ()):
-        if k not in PREF_KEYS or k in ("home", "work", "places"):
+        if k not in PREF_KEYS or k in ("home", "work", "places", "polygon"):
             continue
         try:
             v = _clean_pref(k, v)
         except HTTPException:
             continue
         out[k] = v
+    if out.get("area") == "polygon" and not prefs().get("polygon"):
+        out.pop("area")
     return out
 
 
@@ -2104,7 +2125,7 @@ def personal_credit_candidates(chain_id: str):
     return [{"ids": r["club_ids"], "example": r["example"]} for r in rows]
 
 
-PREF_KEYS = {"home", "max_km", "club", "mode", "work", "area", "travel", "detour_km", "places", "at", "from", "to", "personal"}
+PREF_KEYS = {"home", "max_km", "club", "mode", "work", "area", "travel", "detour_km", "places", "at", "from", "to", "personal", "polygon"}
 
 
 def _clean_pref(k, v):
@@ -2116,6 +2137,12 @@ def _clean_pref(k, v):
             return None if v is None else max(0.1, min(5.0, float(v)))
     except (TypeError, ValueError):
         raise HTTPException(422, f"bad {k}")
+    if k == "polygon":
+        _branch_local_only()
+        try:
+            return shopping_area.clean(v)
+        except (ValueError, TypeError, OverflowError) as e:
+            raise HTTPException(422, str(e))
     if k == "personal":
         try:
             return engine.personal.clean(v)
@@ -2126,7 +2153,7 @@ def _clean_pref(k, v):
     if k == "mode":
         return "delivery" if v == "delivery" else "store"
     if k == "area":
-        return "route" if v == "route" else "home"
+        return v if v in ("route", "home") or (v == "polygon" and private_policy.enabled()) else "home"
     if k == "travel":
         return v if v in commute.TRAVEL else "car"
     if k in ("at", "from", "to"):
@@ -2235,10 +2262,12 @@ def put_settings(body: dict = Body(...)):
             p["places"] = pl
         p.pop("home", None)
         p.pop("work", None)
-        for k in ("max_km", "club", "mode", "area", "travel", "detour_km", "personal"):  # around home, or on my way (home -> work)
+        for k in ("max_km", "club", "mode", "area", "travel", "detour_km", "personal", "polygon"):  # around home, or on my way (home -> work)
             if k in p:
                 p[k] = _clean_pref(k, p[k])
         was, new = effective(old), effective({**old, **p})
+        if new.get("area") == "polygon" and (not new.get("polygon") or not new.get("home")):
+            raise HTTPException(422, "Draw a polygon first")
         # home and work are kept in the saved prefs too, for what reads them directly (the usage statistics)
         saved = {**old, **p, "home": new["home"], "work": new["work"]}
         if private_policy.enabled():

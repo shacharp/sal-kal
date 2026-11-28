@@ -99,7 +99,8 @@ const dealsMore = (l, tag = 'span') => (l.deals_more || []).filter(d => d.units 
 const notCounted = l => l.deals_not_counted?.length ? `<span class="chip muted" title="${esc(l.deals_not_counted.join(' · '))}">${t('Deal not counted')}</span>` : '';
 // produce at one store: its own item, or items with the same name; null when it has neither
 const ncPick = l => l.own && l.price != null ? { name: l.shelf_name, price: l.price } : l.similar?.[0] || null;
-const radius = () => S.prefs.home && S.prefs.max_km && !onWay() ? S.prefs.max_km : null;
+const polygonMode = () => S.prefs.area === 'polygon' && Array.isArray(S.prefs.polygon);
+const radius = () => S.prefs.home && S.prefs.max_km && !onWay() && !polygonMode() ? S.prefs.max_km : null;
 // on my way: the branches along the route home -> work instead of a circle around home (app/commute.py)
 const onWay = () => S.prefs.area === 'route' && !!S.prefs.home && !!S.prefs.work;
 // km off the route you may pick, by way of travel (a walk takes a short step aside), and the default (app/commute.py)
@@ -786,6 +787,70 @@ const brText = (he, en) => L() === 'he' ? he : en;
 const brPrice = p => ({fresh: brText('מחירים עדכניים','Fresh prices'), stale: brText('מחירים ישנים','Stale prices'), none: brText('ללא מחירים','No prices')})[p] || '';
 const brPrecision = p => ({manual: brText('מיקום ידני','Manual location'), exact: brText('מיקום מדויק','Exact location'), town: brText('מיקום משוער (עיר)','Approximate (town)'), missing: brText('מיקום לא ידוע','Unknown location')})[p] || '';
 let branchDialog, branchPicker = null, branchSeq = 0, branchFocus = null;
+// A separate drawing map: local vertices and branch preview; only the existing map tiles are external.
+async function openPolygonEditor() {
+  if (document.querySelector('.polygon-editor[open]')) return;
+  const d = document.createElement('dialog'); d.className = 'branch-review-dialog br-picker-dialog polygon-editor';
+  d.innerHTML = `<header><strong>${brText('בחירת אזור קניות מותאם','Draw shopping area')}</strong></header>
+    <p>${brText('לחץ על המפה לפי סדר פינות האזור (לפחות 3). ניתן להזיז את המפה ולהגדיל בגלגלת. רק סניפים שמיקומם ידוע ונמצאים בתוך השטח ייכללו.','Click the boundary corners in order (at least 3). Pan and zoom normally. Only accurately located branches inside are included.')}</p>
+    <div class="br-picker-map" data-poly-map></div><p data-poly-status></p>
+    <footer><button type="button" data-poly-undo>${brText('בטל נקודה','Undo point')}</button><button type="button" data-poly-reset>${brText('נקה','Clear')}</button><button type="button" data-poly-cancel>${brText('ביטול','Cancel')}</button><button type="button" data-poly-save disabled>${brText('שמור אזור','Save area')}</button></footer>`;
+  document.body.append(d); d.showModal();
+  let pts = (S.prefs.polygon || []).map(p=>[...p]), editor, loaded = false, saving = false, stores = [];
+  const status = d.querySelector('[data-poly-status]'), save = d.querySelector('[data-poly-save]');
+  const cleanup = () => { editor?.remove(); d.remove(); };
+  d.addEventListener('close', cleanup, {once:true});
+  d.addEventListener('cancel', e=>{ if(saving) e.preventDefault(); });
+  d.querySelector('[data-poly-cancel]').onclick=()=>{if(!saving)d.close();};
+  const feature = (x)=>({type:'Feature', properties:{precision:x.precision,name:x.name,chain:x.chain}, geometry:{type:'Point',coordinates:[x.lon,x.lat]}});
+  const inside=(x,y)=>{let hit=false; for(let i=0,j=pts.length-1;i<pts.length;j=i++) { const [a,b]=pts[i], [c,f]=pts[j]; if(Math.abs((c-a)*(y-b)-(f-b)*(x-a))<=1e-12 && x>=Math.min(a,c)-1e-10 && x<=Math.max(a,c)+1e-10 && y>=Math.min(b,f)-1e-10 && y<=Math.max(b,f)+1e-10)return true; if((b>y)!==(f>y) && x<(c-a)*(y-b)/(f-b)+a)hit=!hit;} return hit;};
+  function refresh(){
+    if(!loaded)return;
+    const f = pts.length>=3 ? polygonFeature(pts) : pts.length===2 ? lineOf(pts) : NONE;
+    editor.getSource('poly-draft').setData(f);
+    editor.getSource('poly-vertices').setData({type:'FeatureCollection',features:pts.map((p,i)=>({type:'Feature',properties:{i},geometry:{type:'Point',coordinates:p}}))});
+    const n=pts.length>=3 ? stores.filter(x=>['exact','manual'].includes(x.precision)&&inside(x.lon,x.lat)).length : 0;
+    status.textContent=brText(`${pts.length} נקודות · ${n} סניפים שמיקומם ידוע (כתום: מיקום משוער)`,`${pts.length} corners · ${n} accurately located branches (orange: approximate)`);
+    save.disabled=saving||pts.length<3;
+  }
+  d.querySelector('[data-poly-undo]').onclick=()=>{if(!saving){pts.pop();refresh();}};
+  d.querySelector('[data-poly-reset]').onclick=()=>{if(!saving){pts=[];refresh();}};
+  save.onclick=async()=>{
+    if(saving||pts.length<3)return; saving=true; save.disabled=true;
+    try {
+      const data=await api('/api/settings',{method:'PUT',body:{prefs:{area:'polygon',polygon:pts}}});
+      Object.assign(S.prefs,data.prefs); clearBranchFocus(); S.allBranches=true; S.result=null; S.trip=null; S.sel=null; lists.clear(); applyPrefsUI();
+      if(document.querySelector('#loc-body')?.closest('dialog[open]'))renderLoc();
+      d.close(); updateMap(); compareNow(); if(document.body.dataset.view==='home')dealRows();
+      if(document.body.dataset.view==='product'&&S.product)openProduct(S.product.p.key);
+      if(document.body.dataset.view==='browse')openBrowse();
+    }catch{saving=false;save.disabled=false;status.textContent=brText('לא ניתן לשמור. ודא שהקווים לא מצטלבים ושהאזור בישראל.','Could not save. Check for crossing edges and supported coordinates.');}
+  };
+  try {
+    const [data]=await Promise.all([api('/api/local/polygon-stores'),loadMapLib()]); const style=await mapStyle();
+    if(!d.open)return;
+    stores=data.stores||[]; const h=S.prefs.home;
+    editor=new maplibregl.Map({container:d.querySelector('[data-poly-map]'),style,center:[h.lon,h.lat],zoom:13,cooperativeGestures:false,dragRotate:false,pitchWithRotate:false,touchPitch:false});
+    editor.addControl(new maplibregl.NavigationControl({showCompass:false}),'top-right'); editor.doubleClickZoom.disable();
+    editor.on('load',()=>{
+      if(!d.open)return;
+      editor.addSource('poly-draft',{type:'geojson',data:NONE});
+      editor.addLayer({id:'poly-fill',type:'fill',source:'poly-draft',paint:{'fill-color':'#2563eb','fill-opacity':.17}});
+      editor.addLayer({id:'poly-line',type:'line',source:'poly-draft',paint:{'line-color':'#2563eb','line-width':3}});
+      editor.addSource('poly-stores',{type:'geojson',data:{type:'FeatureCollection',features:stores.map(feature)}});
+      editor.addLayer({id:'poly-store-dots',type:'circle',source:'poly-stores',paint:{'circle-radius':5,'circle-color':['case',['in',['get','precision'],['literal',['exact','manual']]],'#15803d','#d97706'],'circle-stroke-width':1,'circle-stroke-color':'#fff'}});
+      const hover=new maplibregl.Popup({closeButton:false,closeOnClick:false,offset:10});
+      editor.on('mousemove','poly-store-dots',e=>{const f=e.features?.[0];if(f)hover.setLngLat(f.geometry.coordinates).setText(`${f.properties.chain} · ${f.properties.name}`).addTo(editor);});
+      editor.on('mouseleave','poly-store-dots',()=>hover.remove());
+      editor.addSource('poly-vertices',{type:'geojson',data:NONE});
+      editor.addLayer({id:'poly-corners',type:'circle',source:'poly-vertices',paint:{'circle-radius':6,'circle-color':'#2563eb','circle-stroke-width':2,'circle-stroke-color':'#fff'}});
+      loaded=true; refresh(); if(pts.length>=3)editor.fitBounds(boundsOf(pts),{padding:40,duration:0});
+    });
+    editor.on('click',e=>{if(!saving&&loaded&&pts.length<100){pts.push([+e.lngLat.lng.toFixed(7),+e.lngLat.lat.toFixed(7)]);refresh();}});
+    editor.on('error',()=>{if(!loaded)status.textContent=brText('טעינת מפה נכשלה','Map loading failed');});
+    requestAnimationFrame(()=>{if(d.open)editor.resize();});
+  }catch{if(d.open)status.textContent=brText('טעינת מפה נכשלה','Map loading failed');}
+}
 function brDialog() {
   if (branchDialog) return branchDialog;
   const d = branchDialog = document.createElement('dialog'); d.className = 'branch-review-dialog';
@@ -975,6 +1040,7 @@ async function mapStyle() {
   }
   return st;
 }
+const polygonFeature = pts => ({type:'Feature', properties:{}, geometry:{type:'Polygon', coordinates:[[...pts,pts[0]]]}});
 const circle = (lat, lon, km, n = 96) => ({ type: 'Feature', geometry: { type: 'Polygon', coordinates: [Array.from({ length: n + 1 }, (_, i) => {
   const a = i / n * 2 * Math.PI;
   return [lon + km / (111.32 * Math.cos(lat * Math.PI / 180)) * Math.cos(a), lat + km / 110.574 * Math.sin(a)];
@@ -1013,7 +1079,7 @@ const lineOf = coords => ({ type: 'Feature', geometry: { type: 'LineString', coo
 function drawMapData(animate = true) {
   if (!map?.getSource('stores') || !mapData?.home) return;
   const { home, max_km, route: way } = mapData, r = max_km || 15;
-  map.getSource('radius').setData(way ? NONE : circle(home.lat, home.lon, r));
+  map.getSource('radius').setData(way ? NONE : mapData.polygon ? polygonFeature(mapData.polygon) : circle(home.lat, home.lon, r));
   map.getSource('way').setData(way ? lineOf(way.coords) : NONE);
   if (way) {
     const w = bandAt0(mapData.detour_km || 1, home.lat);
@@ -1048,6 +1114,7 @@ function fitMap(animate) {
     map.fitBounds(boundsOf(mapData.route.coords), { padding: onHome() ? circlePad() : edge(), maxZoom: 15, duration: animate ? 900 : 0 });
     return;
   }
+  if (mapData.polygon) { map.fitBounds(boundsOf(mapData.polygon), {padding: onHome() ? circlePad() : edge(), duration: animate ? 900 : 0}); return; }
   const { home, max_km } = mapData, r = max_km || 15;
   const dx = r / (111.32 * Math.cos(home.lat * Math.PI / 180)), dy = r / 110.574;
   map.fitBounds([[home.lon - dx, home.lat - dy], [home.lon + dx, home.lat + dy]],
@@ -1070,7 +1137,7 @@ function renderMapInfo() {
     return;
   }
   const chains = new Set(mapData.stores.map(x => x.chain)).size;
-  const where = mapData.route ? t('on your way') : mapData.max_km ? t('within {n} km', { n: mapData.max_km }) : t('nearby');
+  const where = mapData.polygon ? brText('באזור הקניות שנבחר','in selected area') : mapData.route ? t('on your way') : mapData.max_km ? t('within {n} km', { n: mapData.max_km }) : t('nearby');
   info.innerHTML = !delivery() && S.result?.chains?.length
     ? `<span class="mi-dot"></span><span class="mi-seg" role="group" aria-label="${t('Branches on the map')}">
         <button type="button" data-branches="best" aria-pressed="${!S.allBranches}">${t('Cheapest per chain')} <b>${S.result.chains.length}</b></button>
@@ -1100,15 +1167,15 @@ function renderWhere() {
   const km = RADII_KM.map(r => `<option value="${r ?? ''}"${(S.prefs.max_km ?? null) === r ? ' selected' : ''}>${r ? t('{n} km', { n: r }) : t('Any distance')}</option>`).join('');
   const off = detourOpts().map(d => `<option value="${d}"${Math.abs(detour() - d) < 1e-9 ? ' selected' : ''}>${detourText(d)}</option>`).join('');
   const how = Object.entries(TRAVEL).map(([k, [label]]) => `<option value="${k}"${(S.prefs.travel || 'car') === k ? ' selected' : ''}>${t(label)}</option>`).join('');
-  const pick = !way ? `<div class="where-row">${sel('at', placeOptions(S.prefs.at), t('Around'), ' place')}${sel('km', km, t('Within'))}</div>`
+  const pick = polygonMode() ? `<div class="where-row">${sel('at', placeOptions(S.prefs.at), brText('נקודת מוצא','Starting point'), ' place')}<button type="button" class="pill" data-polygon-edit>${brText('עריכת אזור','Edit area')}</button></div>` : !way ? `<div class="where-row">${sel('at', placeOptions(S.prefs.at), t('Around'), ' place')}${sel('km', km, t('Within'))}</div>`
     : pl.length < 2 ? `<div class="where-row"><button type="button" class="pill new-btn" data-add-place><span class="plus" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M10 5v10M5 10h10" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></span>${t('Add a second place')}</button></div>`
     : `<div class="where-row trip">${sel('from', placeOptions(S.prefs.from), t('From'), ' place')}
         <button type="button" class="where-swap" data-swap aria-label="${esc(t('Swap'))}" title="${esc(t('Swap'))}"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 7h11.5M12.5 4l3 3-3 3M16 13H4.5M7.5 10l-3 3 3 3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
         ${sel('to', placeOptions(S.prefs.to), t('To'), ' place')}</div>
       <div class="where-row">${sel('travel', how, TRAVEL[S.prefs.travel || 'car'][1], ' ico')}${sel('detour', off, t('Off the way'))}</div>`;
   el.innerHTML = `<div class="seg where-mode" role="radiogroup" aria-label="${esc(t('Where to look'))}">
-      <button type="button" role="radio" data-area="home" aria-checked="${!way}">${ICO_AREA.home}<span>${t('Around a place')}</span></button>
-      <button type="button" role="radio" data-area="route" aria-checked="${way}">${ICO_AREA.route}<span>${t('On the way')}</span></button></div>
+      <button type="button" role="radio" data-area="home" aria-checked="${!way && !polygonMode()}">${ICO_AREA.home}<span>${t('Around a place')}</span></button>
+      <button type="button" role="radio" data-area="route" aria-checked="${way}">${ICO_AREA.route}<span>${t('On the way')}</span></button>${typeof PERSONAL_PRIVATE !== 'undefined' ? `<button type="button" role="radio" data-area="polygon" aria-checked="${polygonMode()}">${brText('אזור מותאם','Custom area')}</button>` : ''}</div>
     <div class="where-pick">${pick}</div>`;
   if (typeof PERSONAL_PRIVATE !== 'undefined') {
     el.insertAdjacentHTML('beforeend', `<button class="pill branch-review-open" type="button" data-branch-review>${brText('ניהול ובקרת סניפים', 'Review branches')}</button>`);
@@ -1117,7 +1184,8 @@ function renderWhere() {
 $('#where').addEventListener('click', e => {
   if (e.target.closest('[data-branch-review]')) { openBranchReviews(); return; }
   const a = e.target.closest('[data-area]');
-  if (a) { if ((a.dataset.area === 'route') !== (S.prefs.area === 'route')) { haptic('select'); setPrefs({ area: a.dataset.area }); } return; }
+  if (e.target.closest('[data-polygon-edit]')) { openPolygonEditor(); return; }
+  if (a) { if (a.dataset.area === 'polygon') { openPolygonEditor(); return; } if (a.dataset.area !== S.prefs.area) { haptic('select'); setPrefs({ area: a.dataset.area }); } return; }
   if (e.target.closest('[data-swap]')) { haptic('select'); setPrefs({ from: S.prefs.to, to: S.prefs.from }); return; }
   if (e.target.closest('[data-add-place]')) openLocation('add');
 });
@@ -2441,6 +2509,7 @@ function applyPrefsUI() {
   const place = bdi(at);
   $('#near-label').innerHTML = !h ? t('Set your location')
     : way ? `<span class="nl-long">${trip}</span><span class="nl-short">${trip}</span>`
+    : polygonMode() ? `<span>${brText('אזור קניות מותאם','Custom shopping area')}</span>`
     : `<span class="nl-long">${S.prefs.max_km ? t('Within {n} km of {place}', { n: S.prefs.max_km, place }) : t('Near {place}', { place })}</span>`
       + `<span class="nl-short"><bdi class="nl-place">${esc(at)}</bdi>${S.prefs.max_km ? `<span class="nl-km">${t('{n} km', { n: S.prefs.max_km })}</span>` : ''}</span>`;
   btn.title = h ? (way ? `${S.prefs.home.label} ${wayArrow()} ${S.prefs.work.label}` : h.label) : '';
@@ -2460,7 +2529,7 @@ function setPrefs(p) {
   const places = 'places' in p;
   if (places) { savingPlaces++; compareSeq++; } else compareNow();
   if (document.body.dataset.view === 'product' && S.product) openProduct(S.product.p.key);
-  const where = ['home', 'max_km', 'work', 'area', 'travel', 'detour_km', 'places', 'at', 'from', 'to'].some(k => k in p);
+  const where = ['home', 'max_km', 'work', 'area', 'travel', 'detour_km', 'places', 'at', 'from', 'to', 'polygon'].some(k => k in p);
   if (where || 'club' in p) lists.clear();  // lists carry prices near you and club deals
   if (where) { S.trip = null; S.sel = null; }
   return api('/api/settings', { method: 'PUT', body: { prefs: p } })

@@ -13,7 +13,7 @@ import time
 from collections import defaultdict
 
 from . import commute, deal_terms, geo, trust
-from . import branch_review
+from . import branch_review, shopping_area
 from .chains import DELIVERY_DEFAULTS, chain_name, clean_place, general_web_shop, store_kind, sub_brand
 
 try:
@@ -327,6 +327,7 @@ def compare(con, items, prefs=None, now_int=None, overrides=None, way=None):
     # where you are: physical branches within your distance, and per chain the online store that serves you
     home = prefs.get("home") or None
     max_km = float(prefs["max_km"]) if home and prefs.get("max_km") else None
+    polygon = shopping_area.active(prefs)
     coords = geo.store_coords(con) if home else {}
     exact = geo.exact_stores(con) if home else set()  # the rest are at their town's point (geo.located)
     own_brand = brands(con, stores)
@@ -342,6 +343,8 @@ def compare(con, items, prefs=None, now_int=None, overrides=None, way=None):
         return max_km is None or (dist is not None and dist <= max_km)
 
     def near(sk):  # on my way: along the route; otherwise within your distance of home
+        if polygon is not None:
+            return shopping_area.includes(polygon, coords.get(sk), sk in exact)
         return sk in way if way is not None else in_range(loc[sk][0])
 
     delivery = delivery_table(con, overrides)

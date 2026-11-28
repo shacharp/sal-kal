@@ -226,8 +226,15 @@ def wanted_stores(con=None):
     a, b = by.get(p.get("from")) or places[0], by.get(p.get("to"))
     route = p.get("area") == "route" and b is not None and b is not a
     detour = float(p.get("detour_km") or 1) + MARGIN_KM
-    from . import branch_review
+    from . import branch_review, shopping_area
     reviews = branch_review.all_reviews(con)
+    polygon = shopping_area.active(p)
+    if polygon is not None:
+        located = geo.located(con)
+        return sorted((row["chain_id"], row["store_id"]) for row in con.execute("SELECT * FROM stores")
+                      if branch_review.kind(row, reviews.get((row["chain_id"], row["store_id"]))) == "shop"
+                      and shopping_area.includes(polygon, located.get((row["chain_id"], row["store_id"])),
+                          (located.get((row["chain_id"], row["store_id"])) or (None,None,None))[2] == "exact"))
     out = []
     for sk, (lat, lon) in geo.store_coords(con).items():
         if reviews.get(sk, {}).get('status') in ('closed', 'hidden'):

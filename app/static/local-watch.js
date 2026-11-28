@@ -23,7 +23,7 @@
     try {
       const data = await api('/api/personal/watch');
       if (e !== epoch || !dlg.open) return;
-      $('#watch-scope').textContent = data.has_location ? `מחיר מדף נוכחי: סניפים ברדיוס ${data.radius} ק״מ מנקודת המוצא (לא מסלול). ${data.items.length}/${data.limit} מוצרים במעקב.` : 'בחר נקודת מוצא בהגדרות כדי לקבל מחיר באזור שלך.';
+      $('#watch-scope').textContent = data.has_location ? `מחיר מדף נוכחי: ${data.scope==='polygon' ? 'סניפים באזור המותאם' : `סניפים ברדיוס ${data.radius} ק״מ מנקודת המוצא (לא מסלול)`}. ${data.items.length}/${data.limit} מוצרים במעקב.` : 'בחר נקודת מוצא בהגדרות כדי לקבל מחיר באזור שלך.';
       list.innerHTML = data.items.map(itemHtml).join('') || '<p>אין עדיין מוצרים במעקב. חפש מוצר או הוסף אותו מכרטיס המוצר.</p>';
       for (const p of data.items) if(p.name != null) S.hits[p.key] = {...S.hits[p.key], ...p};
     } catch { if (e === epoch) say('לא ניתן לטעון את רשימת המעקב.'); }

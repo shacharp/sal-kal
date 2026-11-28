@@ -576,7 +576,8 @@ function renderLoc() {
   const chips = (k, cur) => `<div class="place-chips" role="radiogroup">${pl.map(x =>
     `<button type="button" role="radio" data-pick="${k}" data-id="${esc(x.id)}" aria-checked="${x.id === cur}"><bdi>${esc(placeLabel(x))}</bdi></button>`).join('')}</div>`;
   let pick = '';
-  if (pl.length && !way) pick = `<p class="loc-legend">${t('Around')}</p>${chips('at', S.prefs.at)}
+  if (pl.length && polygonMode()) pick = `<p>${brText('אזור קניות מותאם','Custom shopping area')}</p><button type="button" class="pill" data-area="polygon">${brText('עריכת אזור','Edit area')}</button>`;
+  else if (pl.length && !way) pick = `<p class="loc-legend">${t('Around')}</p>${chips('at', S.prefs.at)}
       <p class="loc-legend" id="radius-label">${t('Show stores within')}</p><div class="radius-picker" role="radiogroup" aria-labelledby="radius-label" id="radius"></div>`;
   else if (pl.length >= 2) pick = `<p class="loc-legend">${t('From')}</p>${chips('from', S.prefs.from)}
       <p class="loc-legend">${t('To')}</p>${chips('to', S.prefs.to)}
@@ -591,12 +592,12 @@ function renderLoc() {
       <button type="button" class="pl-btn" data-edit="${esc(x.id)}">${t('Edit')}</button>
       ${pl.length > 1 ? `<button type="button" class="pl-btn pl-del" data-del="${esc(x.id)}" aria-label="${esc(t('Remove {x}', { x: placeLabel(x) }))}">${SVG.trash}</button>` : ''}</li>`).join('');
   el.innerHTML = (pl.length ? `<div class="seg area-seg" role="radiogroup" aria-label="${esc(t('Where to look'))}">
-      <button role="radio" type="button" data-area="home" aria-checked="${!way}">${t('Around a place')}</button>
-      <button role="radio" type="button" data-area="route" aria-checked="${way}">${t('On the way')}</button></div>
+      <button role="radio" type="button" data-area="home" aria-checked="${!way && !polygonMode()}">${t('Around a place')}</button>
+      <button role="radio" type="button" data-area="route" aria-checked="${way}">${t('On the way')}</button>${typeof PERSONAL_PRIVATE !== 'undefined' ? `<button role="radio" type="button" data-area="polygon" aria-checked="${polygonMode()}">${brText('אזור מותאם','Custom area')}</button>` : ''}</div>
       <div class="loc-pick">${pick}</div>` : '')
     + `<h3 class="loc-h">${t('Your places')}</h3>${rows ? `<ul class="place-list">${rows}</ul>` : ''}`
     + (LOC.edit === 'new' ? placeEditor(null) : pl.length < MAX_PLACES ? `<button type="button" class="pill new-btn" data-add>${PLUS}${t('Add a place')}</button>` : '');
-  if (pl.length && !way) radiusPicker($('#radius'), S.prefs.max_km ?? null, km => setPrefs({ max_km: km }));
+  if (pl.length && !way && !polygonMode()) radiusPicker($('#radius'), S.prefs.max_km ?? null, km => setPrefs({ max_km: km }));
   const ed = el.querySelector('.place-edit');
   if (ed) {
     const save = ed.querySelector('[data-save]');
@@ -627,7 +628,7 @@ function savePlace() {
 $('#loc-body').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b || b.disabled) return;
   const d = b.dataset;
-  if (d.area) { if ((d.area === 'route') !== (S.prefs.area === 'route')) { haptic('select'); setPrefs({ area: d.area }); renderLoc(); } return; }
+  if (d.area) { if(d.area==='polygon'){openPolygonEditor();return;} if (d.area !== S.prefs.area) { haptic('select'); setPrefs({ area: d.area }); renderLoc(); } return; }
   if (d.pick) { haptic('select'); pickPlace(d.pick, d.id); renderLoc(); return; }
   if (d.travel) { if (d.travel !== S.prefs.travel) { haptic('select'); setPrefs({ travel: d.travel, detour_km: null }); renderLoc(); } return; }
   if (d.detour) { haptic('select'); setPrefs({ detour_km: +d.detour }); renderLoc(); return; }
