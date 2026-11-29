@@ -31,7 +31,7 @@ with sync_playwright() as p:
         if(path.startsWith('/api/search?')) {
           const q=new URL(path,'http://localhost').searchParams.get('q');
           if(q.includes('בצל'))return [{key:'123:45',code:'45',name:'בצל לבן',is_weighted:1}];
-          if(q.includes('קמח'))return [{key:'11111111',name:'קמח לבן א 1 קג',is_weighted:0},{key:'22222222',name:'קמח לבן ב 1 קג',is_weighted:0},{key:'123:45',name:'קמח במשקל',is_weighted:1}];
+          if(q.includes('קמח'))return [{key:'11111111',name:'קמח לבן סוגת 1 קג',is_weighted:0},{key:'22222222',name:'קמח לבן רמי 1 קג',is_weighted:0},{key:'123:45',name:'קמח במשקל',is_weighted:1}];
           if(q.includes('חמאה')||q==='12345678')return [{key:'12345678',code:'12345678',name:'חמאה 200 גרם',is_weighted:0}];
           return [];
         }
@@ -47,32 +47,40 @@ with sync_playwright() as p:
     rows = page.locator('.import-row')
     assert rows.count() == 3
     assert page.locator('.import-original img').count() == 0
+    assert page.locator('.import-editor:visible').count() == 0
+    assert page.locator('#import-commit').is_disabled()
+    rows.nth(0).locator('[data-import-action=toggle]').click()
     rows.nth(0).locator('[data-field=matchMode]').select_option('single')
     rows.nth(0).locator('select[data-field=hit] option[value="123:45"]').wait_for(state='attached')
     rows.nth(0).locator('select[data-field=hit]').select_option('123:45')
     assert rows.nth(0).locator('[data-field=grams]').input_value() == '150'
     rows.nth(0).locator('[data-field=grams]').fill('160')
+    rows.nth(1).locator('[data-import-action=toggle]').click()
+    assert page.locator('.import-editor:visible').count() == 1
     rows.nth(1).locator('select[data-field=hit] option[value="12345678"]').wait_for(state='attached')
     rows.nth(1).locator('select[data-field=hit]').select_option('12345678')
     assert rows.nth(1).locator('[data-field=amount]').input_value() == '2'
     # Missing match must explain the blocker, not silently disable save.
     page.wait_for_function("document.querySelectorAll('.import-status')[2].textContent.includes('לא נמצאו')")
-    assert page.locator('#import-commit').is_enabled()
+    assert page.locator('#import-commit').is_disabled()
+    rows.nth(0).locator('[data-import-action=toggle]').click()
     rows.nth(0).locator('[data-field=grams]').fill('0')
-    page.locator('#import-commit').click()
-    assert '2 פריטים' in page.locator('#import-ready').inner_text()
-    assert page.locator('#import-blocker-details').evaluate('(e)=>e.open')
-    assert 'משקל ליחידה' in page.locator('#import-blocker-list').inner_text()
-    assert 'לא נמצאו מוצרים' in page.locator('#import-blocker-list').inner_text()
+    assert '2 דורשים טיפול' in page.locator('#import-ready').inner_text()
+    assert rows.nth(0).locator('.import-needs-fix').is_visible()
+    assert 'משקל ליחידה' in page.locator('#import-blocker-list').text_content()
+    assert 'לא נמצאו מוצרים' in page.locator('#import-blocker-list').text_content()
     assert page.evaluate('S.cart.items.length') == 0
     page.locator('#import-jump').click()
     assert rows.nth(0).locator('[data-field=grams]').evaluate('(e)=>document.activeElement===e')
     rows.nth(0).locator('[data-field=grams]').fill('160')
-    assert '1 פריטים' in page.locator('#import-ready').inner_text()
+    assert '1 דורשים טיפול' in page.locator('#import-ready').inner_text()
+    rows.nth(0).locator('[data-import-action=next]').click()
+    assert rows.nth(2).locator('.import-editor').is_visible()
+    assert page.locator('.import-editor:visible').count()==1
     page.locator('#import-skip-blocked').click()
     assert not rows.nth(2).locator('[data-field=enabled]').is_checked()
     assert '2 פריטים מוכנים' in page.locator('#import-ready').inner_text()
-    page.locator('#import-remember').check()
+    assert page.locator('#import-remember').is_checked()
     page.evaluate('fail=true')
     page.locator('#import-commit').click()
     page.wait_for_function("document.querySelector('#import-message').textContent.includes('נכשלה')")
@@ -88,8 +96,9 @@ with sync_playwright() as p:
     page.locator('#import-text').fill('חמאה 200ג x2')
     page.locator('#import-parse').click()
     page.wait_for_function("document.querySelector('[data-field=hit]').value==='12345678'")
-    page.locator('#import-commit').click()
-    assert 'כפילויות' in page.locator('#import-message').inner_text()
+    assert page.locator('#import-commit').is_disabled()
+    assert 'כפול' in page.locator('#import-blocker-list').text_content()
+    page.locator('.import-options').locator('..').locator('summary').click()
     page.locator('#import-merge').check()
     page.locator('#import-commit').click()
     page.locator('#shopping-import').wait_for(state='hidden')
@@ -99,6 +108,7 @@ with sync_playwright() as p:
     page.locator('#import-text').fill('חמאה 200ג x2')
     page.locator('#import-parse').click()
     page.wait_for_function("document.querySelector('[data-field=hit]').value==='12345678'")
+    page.locator('.import-options').locator('..').evaluate('(e)=>e.open=true')
     page.locator('#import-replace').check()
     page.locator('#import-commit').click()
     page.locator('#shopping-import').wait_for(state='hidden')
@@ -108,10 +118,17 @@ with sync_playwright() as p:
     page.locator('#import-text').fill('קמח לבן x2')
     page.locator('#import-parse').click()
     row=page.locator('.import-row').first
+    row.locator('[data-import-action=toggle]').click()
     assert row.locator('[data-field=matchMode]').input_value()=='group'
     row.locator('[data-field=candidate][value="11111111"]').wait_for()
-    page.locator('#import-commit').click()
-    assert 'סמן לפחות מוצר' in page.locator('#import-blocker-list').inner_text()
+    assert page.locator('#import-commit').is_disabled()
+    assert 'סמן לפחות מוצר' in page.locator('#import-blocker-list').text_content()
+    row.locator('[data-field=filter]').fill('סוגת')
+    assert row.locator('.import-candidate:visible').count()==1
+    row.locator('[data-field=candidate][value="11111111"]').check()
+    row.locator('[data-field=filter]').fill('רמי')
+    assert row.locator('.import-candidate:visible').count()==2
+    row.locator('[data-field=filter]').fill('')
     row.locator('[data-field=candidate][value="11111111"]').check()
     row.locator('[data-field=candidate][value="22222222"]').check()
     row.locator('[data-field=candidate][value="123:45"]').check()
@@ -120,17 +137,31 @@ with sync_playwright() as p:
     assert 'אשר שכל החלופות' in row.locator('.import-validation-state').inner_text()
     row.locator('[data-field=equivalent]').check()
     assert 'מוכן: 2 חלופות' in row.locator('.import-validation-state').inner_text()
-    page.locator('#import-remember').check()
+    assert page.locator('#import-remember').is_checked()
+    page.locator('.import-options').locator('..').evaluate('(e)=>e.open=true')
     page.locator('#import-replace').check()
     page.locator('#import-commit').click()
     page.locator('#shopping-import').wait_for(state='hidden')
     assert page.evaluate('S.cart.items[0].candidate_keys')==['11111111','22222222']
     page.locator('#import-open').click()
-    page.locator('#import-text').fill('קמח לבן x2')
+    page.locator('#import-text').fill('קמח לבן x3')
     page.locator('#import-parse').click()
     page.wait_for_function("document.querySelector('.import-status').textContent.includes('חלופות שאישרת בעבר')")
     assert row.locator('[data-field=candidate][value="11111111"]').is_checked()
-    assert not row.locator('[data-field=equivalent]').is_checked()
+    assert row.locator('[data-field=equivalent]').is_checked()
+    assert row.locator('[data-field=amount]').input_value()=='3'
+    assert page.locator('#import-commit').is_disabled() # overlap with existing cart
+    page.locator('.import-options').locator('..').evaluate('(e)=>e.open=true')
+    page.locator('#import-replace').check()
+    assert page.locator('#import-commit').is_enabled()
+    row.locator('[data-import-action=toggle]').click()
+    row.locator('[data-field=candidate][value="22222222"]').uncheck()
+    assert row.locator('[data-field=equivalent]').is_checked()
+    row.locator('[data-field=query]').fill('לא ידוע')
+    row.locator('[data-import-action=search]').click()
+    page.wait_for_function("document.querySelector('.import-status').textContent.includes('לא נמצאו הצעות נוספות')")
+    assert row.locator('[data-field=candidate][value=\"11111111\"]').is_checked()
+    assert page.locator('#import-commit').is_enabled()
     assert not errors, errors
     assert page.evaluate("calls.every(c=>c.path.startsWith('/api/search?')||c.path==='/api/carts/1')")
     browser.close()

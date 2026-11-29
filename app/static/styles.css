@@ -2156,3 +2156,19 @@ input[type="checkbox"]:not([switch]):disabled { opacity: .45; cursor: not-allowe
 #import-blocker-list button { white-space: normal; text-align: start; overflow-wrap: anywhere; }
 
 .import-candidates{max-height:24rem;overflow:auto;border:1px solid var(--line,#aaa);border-radius:8px;padding:8px;display:grid;gap:8px}.import-candidate{display:flex;align-items:flex-start;gap:8px}.import-candidate input{flex:none}.import-validation-state{font-weight:600;margin:.3rem 0}
+
+/* RC12.1: compact import review; one editor at a time. */
+#shopping-import .import-row { padding: 8px 10px; gap: 4px; margin: 5px 0; }
+#shopping-import .import-row-head { gap: 6px; flex-wrap: wrap; }
+#shopping-import .import-row-head strong { flex: 1; min-width: 100px; overflow-wrap: anywhere; }
+#shopping-import .import-category { font-size: 12px; }
+#shopping-import .import-validation-state { font-size: 13px; font-weight: 600; }
+#shopping-import .import-needs-fix { color: #c52e37; }
+@media (prefers-color-scheme: dark) { #shopping-import .import-needs-fix { color: #ff858a; } }
+#shopping-import .import-compact-summary { color: var(--ink-2); font-size: 12px; }
+#shopping-import .import-editor:not([hidden]) { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line-strong); }
+#shopping-import [hidden] { display: none !important; }
+#shopping-import .import-candidates { max-height: 18rem; }
+#shopping-import .import-candidate { display: flex; align-items: start; gap: 6px; overflow-wrap: anywhere; }
+#shopping-import .import-filter-count { font-size: 12px; color: var(--ink-2); }
+#shopping-import #import-commit:disabled { opacity: .5; cursor: not-allowed; }
