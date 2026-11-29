@@ -120,7 +120,7 @@ function openSheet(d) {
   haptic('tap');
 }
 function closeSheet(d, value) {
-  if (!d.open || d.classList.contains('closing')) return;
+  if (!d.open || d.classList.contains('closing') || d.dataset.preventClose) return;
   if (reduced()) { d.close(value); return; }
   d.classList.add('closing');
   const done = () => { d.classList.remove('closing'); d.style.transform = ''; if (d.open) d.close(value); };

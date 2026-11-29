@@ -4,6 +4,47 @@
   const dlg=$('#shopping-import'), text=$('#import-text'), list=$('#import-rows'), msg=$('#import-message');
   const P=ShoppingImport, MEM='sal-shopping-import-matches-v1';
   let rows=[], generation=0, nextId=0, busy=false, cart=null, activeId=null;
+  const DRAFT='sal-shopping-import-draft-v1';
+  let draft=null, draftError='', session=false, opening=false;
+  const draftNote=$('#import-draft-status'), discard=$('#import-discard');
+  function readDraft(){
+    try{const d=JSON.parse(local.get(DRAFT)||'null');
+      if(d===null)return null;
+      if(d.version!==1||typeof d.text!=='string'||d.text.length>P.MAX_TEXT||!d.options||typeof d.options!=='object'||!Array.isArray(d.rows)||d.rows.length>P.MAX_ROWS||!d.rows.every(r=>r&&Number.isInteger(r.id)&&Array.isArray(r.hits)&&Array.isArray(r.candidates)&&Array.isArray(r.sizes)&&Array.isArray(r.packOverrides)&&Array.isArray(r.warnings)&&Array.isArray(r.queries)&&Array.isArray(r.missing)))throw Error('invalid draft');
+      return d;
+    }catch{draftError='לא ניתן לקרוא את הטיוטה השמורה. אפשר למחוק אותה במפורש.';return null;}
+  }
+  function draftUI(){
+    $('#import-open').textContent=draft||draftError?'המשך ייבוא (טיוטה)':'ייבוא רשימת קניות';
+    discard.hidden=!(draft||draftError);
+    draftNote.textContent=draftError||(draft?'טיוטה נשמרת אוטומטית במכשיר זה. אפשר לסגור ולחזור בכל עת.':'הטיוטה תישמר אוטומטית לאחר הזנת רשימה.');
+    draftNote.classList.toggle('import-warning',!!draftError);
+  }
+  function saveDraft(){
+    if(!session||!cart)return;
+    if(!text.value.trim()&&!rows.length&&!draft)return;
+    // Copy the complete editable state, including unapproved selections and Map fields.
+    // No cart contents, network requests or additional external storage.
+    try{
+      const snapshot={version:1,cartId:cart.id??null,cartName:cart.name,text:text.value,
+        review:!$('#import-review').hidden,activeId,scroll:dlg.open?dlg.scrollTop:(draft?.scroll||0),
+        options:Object.fromEntries(['import-replace','import-merge','import-remember'].map(id=>[id,$('#'+id).checked])),
+        rows:rows.map(r=>({...r,sizes:[...r.sizes],packOverrides:[...r.packOverrides]}))};
+      const raw=JSON.stringify(snapshot);draft=JSON.parse(raw);
+      local.set(DRAFT,raw);
+      if(local.get(DRAFT)!==raw)throw Error('storage unavailable');
+      draftError='';
+    }catch{draftError='לא ניתן לשמור טיוטה בדפדפן — השינויים נשמרים בזיכרון החלון בלבד. אל תרענן או תסגור את הדפדפן.';}
+    draftUI();
+  }
+  function clearDraft(){
+    draft=null;draftError='';
+    try{local.set(DRAFT,'null');if(local.get(DRAFT)!=='null')throw Error('storage unavailable');}
+    catch{draftError='לא ניתן למחוק את הטיוטה מהאחסון המקומי. בדוק את הגדרות הדפדפן.';}
+    draftUI();
+  }
+  draft=readDraft();draftUI();
+
   const say=s=>{msg.textContent=s;};
   const keyList=v=>Array.isArray(v)&&v.length>0&&v.length<=20&&v.every(k=>typeof k==='string');
   const readMemory=()=>{try{const m=JSON.parse(local.get(MEM)||'[]');return Array.isArray(m)?m.filter(x=>Array.isArray(x)&&typeof x[0]==='string'&&(typeof x[1]==='string'||keyList(x[1])||(x[1]&&keyList(x[1].keys)&&x[1].sizes&&typeof x[1].sizes==='object'&&Number.isFinite(x[1].kgPerCount)&&x[1].kgPerCount>0))).slice(-200):[];}catch{return [];}};
@@ -109,6 +150,7 @@
   function activate(id,focus=true){
     activeId=id;render();const el=list.querySelector(`[data-import-id="${id}"]`);
     if(focus)el?.scrollIntoView({block:'nearest'});
+    saveDraft();
   }
   function nextRow(r){
     const i=rows.indexOf(r),rest=rows.slice(i+1).concat(rows.slice(0,i));
@@ -141,6 +183,7 @@
     $('#import-commit').disabled=busy||!active.length||!!bad.length||!!preflight;
     const byId=new Map(bad.map(x=>[x.r.id,x.reason]));
     rows.forEach(r=>validate(r,byId.get(r.id)||''));
+    saveDraft();
   }
   $('#import-jump').onclick=()=>{const first=blockers().find(x=>!x.r.pending);if(first)jump(first.r.id);};
   $('#import-skip-blocked').onclick=()=>{
@@ -206,7 +249,7 @@
     if(busy||!dlg.open||!rows.includes(r)||gen!==generation)return;
     const qs=(auto?r.queries:[r.query]).map(q=>String(q).trim().slice(0,200)).filter(Boolean).slice(0,3);
     if(!qs.length){r.pending=false;r.status='הזן שם מוצר לחיפוש';redraw(r);return;}
-    const seq=++r.seq;r.pending=true;
+    const seq=++r.seq;r.pending=true;r.autoPending=auto;
     r.rememberedNow=false;r.hits=[];if(r.matchMode!=='group'){r.suggested=false;selectHit(r,null);}r.status='מחפש בקטלוג המקומי…';redraw(r);
     const current=()=>gen===generation&&seq===r.seq&&dlg.open&&rows.includes(r);
     try{
@@ -236,7 +279,7 @@
         selectHit(r,h);r.suggested=true;r.status=APPROVAL;
       }
     }catch{if(!current())return;r.status='החיפוש נכשל. ניתן לנסות שוב.';}
-    if(current()){r.pending=false;redraw(r);}
+    if(current()){r.pending=false;r.autoPending=false;redraw(r);}
   }
   async function autoSearch(gen){
     const work=rows.filter(r=>r.enabled&&r.query);let i=0;
@@ -253,32 +296,64 @@
   $('#import-summary').after(rememberLabel);
   caption.textContent='אפשרויות ייבוא נוספות (החלפה, איחוד, מחיקת זיכרון)';more.append(caption);options.before(more);more.append(options);
   $('#import-entry').hidden=false;
-  $('#import-open').onclick=async()=>{
-    if(busy||dlg.open)return;
-    if(!S.cartsLoaded){toast('הסל עדיין נטען');return;}
-    await flushCartSave();if(dlg.open)return;cart=S.cart;rows=[];activeId=null;text.value='';say('');$('#import-input').hidden=false;$('#import-review').hidden=true;
+  function resetEditor(){
+    rows=[];activeId=null;nextId=0;text.value='';text.disabled=false;$('#import-parse').disabled=false;say('');list.textContent='';$('#import-input').hidden=false;$('#import-review').hidden=true;
     for(const id of ['import-replace','import-merge'])$('#'+id).checked=false;
-    $('#import-remember').checked=true;
-    openSheet(dlg);text.focus();
+    $('#import-remember').checked=true;dlg.scrollTop=0;
+  }
+  $('#import-open').onclick=async()=>{
+    if(busy||opening||dlg.open)return;
+    if(!S.cartsLoaded){toast('הסל עדיין נטען');return;}
+    opening=true;
+    try{
+      await flushCartSave();if(dlg.open)return;
+      cart=S.cart;resetEditor();session=true;
+      if(draft){
+        if((cart.id??null)!==draft.cartId||(cart.id==null&&cart.name!==draft.cartName)){
+          if(!window.confirm(`הטיוטה שייכת לסל ${draft.cartName||'אחר'}. להעביר אותה לסל הנוכחי? אפשר גם לבטל ולחזור לסל המקורי.`)){session=false;cart=null;return;}
+          draft.options['import-replace']=false;draft.options['import-merge']=false;
+        }
+        const d=draft;text.value=d.text;
+        for(const id of ['import-replace','import-merge','import-remember'])$('#'+id).checked=!!d.options[id];
+        rows=d.rows.map(r=>({...r,sizes:new Map(r.sizes),packOverrides:new Map(r.packOverrides)}));
+        nextId=Math.max(0,...rows.map(r=>r.id));activeId=rows.some(r=>r.id===d.activeId)?d.activeId:null;
+        const restart=[];
+        for(const r of rows)if(r.pending){r.pending=false;if(r.enabled&&(r.seq===0||r.autoPending)){r.seq=0;r.pending=true;restart.push(r);}else{r.status='חיפוש נקטע — לחץ חפש כדי לנסות שוב';}r.autoPending=false;}
+        $('#import-input').hidden=d.review;$('#import-review').hidden=!d.review;
+        openSheet(dlg);if(d.review){render();dlg.scrollTop=d.scroll||0;const gen=++generation;
+          // Only restart untouched automatic searches, never overwrite a manual selection.
+          (async()=>{let i=0;await Promise.all(Array.from({length:Math.min(3,restart.length)},async()=>{while(gen===generation&&dlg.open&&i<restart.length){const r=restart[i++];if(r.seq===0&&r.enabled)await search(r,true,gen);}}));})();
+        }else text.focus();
+        say('הטיוטה הקודמת שוחזרה.');saveDraft();
+      }else{openSheet(dlg);if(draftError){session=false;say('מחק את הטיוטה הפגומה לפני תחילת ייבוא חדש.');text.disabled=true;$('#import-parse').disabled=true;}else text.focus();draftUI();}
+    }finally{opening=false;}
   };
-  $('#import-close').onclick=()=>{if(!busy)closeSheet(dlg);};
-  dlg.addEventListener('cancel',e=>{if(busy)e.preventDefault();});
-  dlg.addEventListener('close',()=>{generation++;rows=[];cart=null;text.value='';list.textContent='';say('');});
+  $('#import-close').onclick=()=>{if(!busy){saveDraft();closeSheet(dlg);}};
+  // The shared dialog code also handles Escape/backdrop/swipe. Do not close during an API write.
+  dlg.addEventListener('cancel',e=>{if(busy){e.preventDefault();e.stopImmediatePropagation();}},true);
+  dlg.addEventListener('click',e=>{if(busy&&e.target===dlg){e.preventDefault();e.stopImmediatePropagation();}},true);
+  dlg.addEventListener('close',()=>{if(session)saveDraft();session=false;generation++;rows=[];cart=null;activeId=null;text.value='';list.textContent='';say('');draftUI();});
+  discard.onclick=()=>{if(busy||!window.confirm('למחוק את הטיוטה ואת העריכות שטרם נשמרו בסל? התאמות שאושרו לייבואים הבאים יישארו.'))return;generation++;session=false;clearDraft();resetEditor();session=true;text.focus();};
+  text.addEventListener('input',saveDraft);
+  dlg.addEventListener('scroll',saveDraft,{passive:true});
+  window.addEventListener('pagehide',saveDraft);
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')saveDraft();});
+  remember.addEventListener('change',saveDraft);
   $('#import-parse').onclick=()=>{
-    try{rows=P.parse(text.value).map(init);if(!rows.length)throw new Error('לא נמצאו פריטי קנייה');}
+    try{if(rows.length&&!window.confirm('פענוח מחדש יחליף את העריכות בטיוטה. להמשיך?'))return;const parsed=P.parse(text.value);if(!parsed.length)throw new Error('לא נמצאו פריטי קנייה');rows=parsed.map(init);}
     catch(e){say(e.message);return;}
     say('');activeId=null;$('#import-input').hidden=true;$('#import-review').hidden=false;render();autoSearch(++generation);
   };
-  $('#import-back').onclick=()=>{generation++;$('#import-review').hidden=true;$('#import-input').hidden=false;say('חזרה לטקסט. פענוח מחדש יחליף את העריכות במסך האישור.');};
+  $('#import-back').onclick=()=>{generation++;$('#import-review').hidden=true;$('#import-input').hidden=false;say('חזרה לטקסט. פענוח מחדש יחליף את העריכות במסך האישור.');saveDraft();};
   $('#import-add').onclick=()=>{const r=init(P.parseLine(''));rows.push(r);if(rows.length>P.MAX_ROWS){rows.pop();say('עד 400 פריטים');return;}activate(r.id);list.lastElementChild.querySelector('[data-field=query]').focus();};
   $('#import-uncheck').onclick=()=>{rows.forEach(r=>{r.enabled=false;});render();};
   $('#import-forget').onclick=()=>{local.set(MEM,'[]');say('ההתאמות השמורות נמחקו.');};
   list.addEventListener('input',e=>{
     const r=get(+e.target.closest('[data-import-id]')?.dataset.importId), f=e.target.dataset.field;if(!r||!f)return;
-    if(f==='filter'){r.filter=e.target.value;filterCandidates(r,e.target.closest('.import-row'));return;}
+    if(f==='filter'){r.filter=e.target.value;filterCandidates(r,e.target.closest('.import-row'));saveDraft();return;}
     if(['targetKg','packGrams','packCount'].includes(f)){if(f==='targetKg'){r.targetKg=e.target.value;r.packOverrides.clear();for(const input of e.target.closest('.import-row').querySelectorAll('[data-field=packCount]'))input.value='';}else if(f==='packGrams'){r.sizes.set(e.target.dataset.key,e.target.value);r.packOverrides.delete(e.target.dataset.key);const panel=e.target.closest('[data-plan-key]');panel.querySelector('[data-field=packCount]').value='';}else r.packOverrides.set(e.target.dataset.key,e.target.value);r.rememberedNow=false;r.suggested=true;validate(r);summary();return;}
     if(['amount','grams'].includes(f)){r[f]=e.target.value;validate(r);summary();}
-    if(f==='query'){r.rememberedNow=false;r.query=e.target.value;r.seq++;r.pending=false;r.status='החיפוש השתנה — לחץ חפש';if(r.matchMode!=='group'){r.hit=null;r.hits=[];}const el=e.target.closest('.import-row');const picker=el.querySelector('[data-field=hit]');if(picker)picker.innerHTML='<option value="">בחר מוצר…</option>';el.querySelector('.import-selected')?.remove();el.querySelector('.import-status').textContent=r.status;validate(r);summary();}
+    if(f==='query'){r.rememberedNow=false;r.query=e.target.value;r.seq++;r.pending=false;r.autoPending=false;r.status='החיפוש השתנה — לחץ חפש';if(r.matchMode!=='group'){r.hit=null;r.hits=[];}const el=e.target.closest('.import-row');const picker=el.querySelector('[data-field=hit]');if(picker)picker.innerHTML='<option value="">בחר מוצר…</option>';el.querySelector('.import-selected')?.remove();el.querySelector('.import-status').textContent=r.status;validate(r);summary();}
   });
   list.addEventListener('change',e=>{
     const r=get(+e.target.closest('[data-import-id]')?.dataset.importId), f=e.target.dataset.field;if(!r||!f)return;
@@ -341,19 +416,21 @@
       // A clear second confirmation for destructive replacement or partial imports.
       if((skipped||replace)&&!window.confirm(`${replace?'החלפת תוכן הסל הקיים. ':''}${skipped?`${skipped} שורות לא ייכללו בסל. `:''}להמשיך?`))return;
     }catch(e){say(e.message);return;}
-    busy=true;generation++;summary();say('שומר את הסל המקומי…');
+    busy=true;dlg.dataset.preventClose='1';generation++;summary();say('שומר את הסל המקומי…');
     // Prevent changes to selections while the atomic cart write is in flight.
     const controls=[...dlg.querySelectorAll('button,input,select,textarea')].filter(e=>!e.disabled);controls.forEach(e=>e.disabled=true);
     try{
       await flushCartSave();if(S.cart!==cart)throw new Error('cart changed');
       const body={name:cart.name,items};
       const saved=await api(cart.id?`/api/carts/${cart.id}`:'/api/carts',{method:cart.id?'PUT':'POST',body});
+      // Only the confirmed server write completes the draft. Later UI errors must not resurrect it.
+      session=false;clearDraft();delete dlg.dataset.preventClose;
       S.cart={id:saved.id,name:saved.name,items:saved.items};local.set('cart',saved.id);
       for(const r of selected){const h=r.hit;S.meta[h.key]={...S.meta[h.key],name:h.name,manufacturer:h.manufacturer,is_weighted:!!h.is_weighted,min:h.min_price,max:h.max_price,stores:h.store_count,img:h.img||S.meta[h.key]?.img};}
       for(const r of selected)rememberRow(r);
       S.result=null;S.pin=null;S.sel=null;S.trend=null;renderBasket();loadCarts();compareNow();
       closeSheet(dlg);toast(`יובאו ${selected.length} שורות לסל`,null,null,'success');
-    }catch(e){say('שמירת הסל נכשלה: '+(e.detail||'בדוק את החיבור המקומי ונסה שוב. הייבוא נשאר פתוח.'));}
-    finally{busy=false;controls.forEach(e=>e.disabled=false);summary();}
+    }catch(e){if(!session){closeSheet(dlg);toast('הסל נשמר, אך רענון התצוגה נכשל. רענן את הדף.');}else say('שמירת הסל נכשלה: '+(e.detail||'בדוק את החיבור המקומי ונסה שוב. הייבוא נשאר פתוח.'));}
+    finally{busy=false;delete dlg.dataset.preventClose;controls.forEach(e=>e.disabled=false);summary();}
   };
 })();
