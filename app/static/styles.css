@@ -2172,3 +2172,9 @@ input[type="checkbox"]:not([switch]):disabled { opacity: .45; cursor: not-allowe
 #shopping-import .import-candidate { display: flex; align-items: start; gap: 6px; overflow-wrap: anywhere; }
 #shopping-import .import-filter-count { font-size: 12px; color: var(--ink-2); }
 #shopping-import #import-commit:disabled { opacity: .5; cursor: not-allowed; }
+
+/* RC13: compact per-candidate mass plan, only for selected alternatives. */
+#shopping-import .import-pack-plan { margin-inline-start: 1.5rem; display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:6px; border-inline-start:2px solid var(--line,#aaa); }
+#shopping-import .import-pack-plan label { flex:1 1 120px; min-width:0; }
+#shopping-import .import-pack-plan .import-plan-preview { flex-basis:100%; margin:0; }
+#shopping-import .import-quantity[hidden] { display:none; }

@@ -26,3 +26,17 @@ assert.throws(()=>P.item(butter,'kg',.2,0,Q));assert.throws(()=>P.item(onion,'un
 assert.throws(()=>P.merge([i],[i],false,Q));let merged=P.merge([i],[i],true,Q);assert.equal(merged[0].qty,.9);assert.equal(merged[0].unit_count,6);assert.equal(i.qty,.45);
 assert.equal(P.merge([i],[{key:i.key,name:i.name,qty:.2}],true,Q)[0].qty,.65);assert.equal(P.merge([i],[{key:i.key,name:i.name,qty:.2}],true,Q)[0].unit_count,undefined);
 console.log('shopping import parser, quantities and merge OK');
+
+assert.equal(P.packGrams({quantity:'1.00',unit:'קילוגרם'}),1000);
+assert.equal(P.packGrams({quantity:'500.00',unit:'גרם'}),500);
+assert.equal(P.packGrams({quantity:'2',unit:'ליטר'}),null);
+assert.equal(P.packGrams({quantity:'1',unit:'יחידה'}),null);
+assert.equal(P.packGrams({is_weighted:true}),0);
+assert.equal(P.purchase(1,{grams:500}).qty,2);
+assert.equal(P.purchase(.5,{grams:1000}).extra,500);
+assert.equal(P.purchase(.5,{grams:0}).qty,.5);
+assert.equal(P.purchase(1,{grams:500,packs:3}).extra,500);
+assert.throws(()=>P.purchase(1,{grams:500,packs:1}));
+assert.throws(()=>P.purchase(1,{grams:null}));
+assert.throws(()=>P.purchase(.001,{grams:500}));
+console.log('mass plans: pack sizes, rounding and override validation OK');

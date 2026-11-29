@@ -5,7 +5,8 @@
   const P=ShoppingImport, MEM='sal-shopping-import-matches-v1';
   let rows=[], generation=0, nextId=0, busy=false, cart=null, activeId=null;
   const say=s=>{msg.textContent=s;};
-  const readMemory=()=>{try{const m=JSON.parse(local.get(MEM)||'[]');return Array.isArray(m)?m.filter(x=>Array.isArray(x)&&typeof x[0]==='string'&&(typeof x[1]==='string'||(Array.isArray(x[1])&&x[1].length>0&&x[1].length<=20&&x[1].every(k=>typeof k==='string')))).slice(-200):[];}catch{return [];}};
+  const keyList=v=>Array.isArray(v)&&v.length>0&&v.length<=20&&v.every(k=>typeof k==='string');
+  const readMemory=()=>{try{const m=JSON.parse(local.get(MEM)||'[]');return Array.isArray(m)?m.filter(x=>Array.isArray(x)&&typeof x[0]==='string'&&(typeof x[1]==='string'||keyList(x[1])||(x[1]&&keyList(x[1].keys)&&x[1].sizes&&typeof x[1].sizes==='object'&&Number.isFinite(x[1].kgPerCount)&&x[1].kgPerCount>0))).slice(-200):[];}catch{return [];}};
   // Retain only explicitly approved individual source lines and product keys, never the complete pasted list.
   // Including the original line avoids reusing a match for a different constraint or brand.
   const signature=r=>{
@@ -30,38 +31,55 @@
     const k=signature(r);if(!k)return false;
     const memory=new Map(readMemory());
     for(const old of [...memory.keys()])if(signature({raw:old})===k)memory.delete(old);
-    memory.set(k,r.matchMode==='group'?r.candidates.map(h=>h.key):r.hit.key);
+    const keys=r.candidates.map(h=>h.key);
+    memory.set(k,r.matchMode==='group'?(r.massMode?{keys,sizes:Object.fromEntries(r.candidates.map(h=>[h.key,specFor(r,h).grams])),kgPerCount:Number(r.targetKg)/r.qty}:keys):r.hit.key);
     try{local.set(MEM,JSON.stringify([...memory].slice(-200)));}
     catch{return false;}
     const saved=readMemory().find(([key])=>key===k);
     return !!saved&&JSON.stringify(saved[1])===JSON.stringify(memory.get(k));
   }
   const APPROVAL='נמצאה הצעה יחידה — בדוק אותה ולחץ סיים כדי לאשר';
+  const MASS_APPROVAL='בדוק את החלופות והכמויות (כולל עודף אם מוצג) ולחץ סיים כדי לאשר';
+  const isApproval=reason=>reason===APPROVAL||reason===MASS_APPROVAL;
   const get=id=>rows.find(r=>r.id===id);
   // Only propose a mode for a short list of clear common requests; no guessed brand substitution.
-  const recommended=r=>r.queries?.length>1||/^(?:קמח(?: חיטה)? לבן|שמן קנולה|בצל לבן|בצל סגול|פלפל אדום|מלפפון|מלפפונים|עגבנייה|עגבניות|גזר|בטטה|חסה עגולה)(?:$|\s)/u.test(r.query||'');
-  const init=r=>({...r,id:++nextId,hits:[],hit:null,matchMode:recommended(r)?'group':'single',candidates:[],equivalent:false,mode:'units',amount:r.qty,grams:'',seq:0,filter:'',pending:!!(r.enabled&&r.query),missing:[],suggested:false,rememberedNow:false,status:'טרם חופש'});
+  const recommended=r=>r.queries?.length>1||/^(?:קמח(?: חיטה)? לבן|שמן קנולה|בצל לבן|בצל סגול|פלפל אדום|מלפפון|מלפפונים|עגבנייה|עגבניות|גזר|בטטה|חסה עגולה|בקר טחון|בשר בקר טחון|טחון בקר)(?:$|\s)/u.test(r.query||'');
+  const init=r=>({...r,id:++nextId,hits:[],hit:null,matchMode:recommended(r)?'group':'single',massChosen:false,massMode:!!(r.measure&&['g','kg'].includes(r.measure.unit)&&!r.explicit),targetKg:r.measure&&['g','kg'].includes(r.measure.unit)?r.measure.value*r.qty/(r.measure.unit==='g'?1000:1):1,sizes:new Map(),packOverrides:new Map(),candidates:[],equivalent:false,mode:'units',amount:r.qty,grams:'',seq:0,filter:'',pending:!!(r.enabled&&r.query),missing:[],suggested:false,rememberedNow:false,status:'טרם חופש'});
   const measurement=r=>[r.measure?`${r.measure.value} ${ {g:'גרם',kg:'ק״ג',l:'ליטר',ml:'מ״ל'}[r.measure.unit]}`:'',r.packCount?`מארז ${r.packCount} יח׳`:''].filter(Boolean).join(' · ');
   function desc(h) {
     const size=[h.quantity,h.unit].filter(v=>v!=null&&v!==''&&v!=='0').join(' ');
     return [h.name,h.manufacturer,size,h.is_weighted?'נמכר לפי ק״ג':'יחידה/אריזה',h.chain,h.code].filter(Boolean).join(' · ');
+  }
+  const specFor=(r,h)=>({grams:h.is_weighted?0:r.sizes.has(h.key)?Number(r.sizes.get(h.key)||NaN):P.packGrams(h),...(!h.is_weighted&&r.packOverrides.get(h.key)?{packs:Number(r.packOverrides.get(h.key))}:{})});
+  function massProblem(r){
+    for(const h of r.candidates){try{P.purchase(r.targetKg,specFor(r,h));}catch(e){return h.name+' — '+e.message;}}
+    return '';
+  }
+  const differingSizes=r=>new Set(r.candidates.map(P.packGrams).filter(x=>x!==null)).size>1;
+  function planText(r,h){try{const spec=specFor(r,h),p=P.purchase(r.targetKg,spec);return `${spec.grams?p.qty+' אריזות':p.qty+' ק״ג'} · סה״כ ${p.grams} גרם${p.extra?' · עודף '+p.extra+' גרם':''}`;}catch(e){return e.message;}}
+  function planEditor(r,h){
+    if(!r.massMode||!r.candidates.some(c=>c.key===h.key))return '';
+    const spec=specFor(r,h);
+    return `<div class="import-pack-plan" data-plan-key="${esc(h.key)}">${h.is_weighted?'<span>נמכר לפי ק״ג</span>':`<label>גרם באריזה<input type="number" data-field="packGrams" data-key="${esc(h.key)}" min="1" max="999000" step="1" value="${esc(Number.isFinite(spec.grams)?spec.grams:'')}"></label><label>מספר אריזות (ריק = אוטומטי)<input type="number" data-field="packCount" data-key="${esc(h.key)}" min="1" max="999" step="1" value="${esc(r.packOverrides.get(h.key)||'')}"></label>`}<p class="sheet-note import-plan-preview" role="status">${esc(planText(r,h))}</p></div>`;
   }
   function problem(r){
     if(r.pending)return 'החיפוש המקומי טרם הסתיים';
     if(r.missing.length)return 'חלק מהחלופות הקודמות חסרות בתוצאות — חפש שוב או אשר הסרתן';
     if(r.matchMode==='group'){
       if(!r.candidates.length)return r.hits.length?'סמן לפחות מוצר מתאים אחד ברשימת החלופות':r.status+' — נדרשת בחירת חלופות';
-      if(new Set(r.candidates.map(h=>!!h.is_weighted)).size>1)return 'הסר מוצרים ביחידת מידה שונה (ק״ג לעומת אריזה)';
-      if(!r.equivalent)return 'אשר שכל החלופות עומדות בדרישה ובאותו גודל אריזה/יחידת מידה';
+      if(!r.massMode&&new Set(r.candidates.map(h=>!!h.is_weighted)).size>1)return 'הסר מוצרים ביחידת מידה שונה (ק״ג לעומת אריזה)';
+      if(r.massMode){const err=massProblem(r);if(err)return err;}
+      if(!r.equivalent)return r.massMode?'אשר את החלופות ואת הכמויות (כולל עודף אם מוצג)':'אשר שכל החלופות עומדות בדרישה ובאותו גודל אריזה/יחידת מידה';
     }
     if(!r.hit){
       if(r.hits.length)return 'בחר מוצר מדויק, או עבור למצב חלופות ואשר מוצרים מתאימים מתוך '+r.hits.length+' הצעות';
       return r.status==='טרם חופש'?'טרם חופש — המתן לחיפוש או לחץ חפש':r.status;
     }
-    try{P.item(r.hit,r.mode,r.amount,r.grams,ProduceQty);return '';}
+    try{draftItem(r);return '';}
     catch(e){return e.message;}
   }
   function draftItem(r){
+    if(r.matchMode==='group'&&r.massMode){const err=massProblem(r);if(err)throw new Error(err);return {key:r.hit.key,name:r.raw||r.query,qty:Number(r.targetKg),candidate_keys:r.candidates.map(h=>h.key),candidate_plan:Object.fromEntries(r.candidates.map(h=>[h.key,specFor(r,h)]))};}
     const it=P.item(r.hit,r.mode,r.amount,r.grams,ProduceQty);
     if(r.matchMode==='group'){it.candidate_keys=r.candidates.map(h=>h.key);it.name=r.raw||r.query;}
     return it;
@@ -84,7 +102,7 @@
         if(!prev)seen.set(k,{it,r});
       }
     }
-    for(const r of active)if(r.suggested&&!bad.has(r.id))bad.set(r.id,APPROVAL);
+    for(const r of active)if(r.suggested&&!bad.has(r.id))bad.set(r.id,r.massMode&&r.matchMode==='group'?MASS_APPROVAL:APPROVAL);
     return bad;
   }
   const blockers=()=>{const bad=reviewProblems();return rows.filter(r=>bad.has(r.id)).map(r=>({r,reason:bad.get(r.id)}));};
@@ -99,7 +117,7 @@
   }
   function jump(id){
     activate(id,false);const el=list.querySelector(`[data-import-id="${id}"]`);if(!el)return;
-    const r=get(id), target=el.querySelector(r.suggested&&!problem(r)?'[data-import-action=next]':r.matchMode==='group'&&!r.candidates.length?(r.hits.length?'[data-field=candidate]':'[data-field=query]'):r.matchMode==='group'&&new Set(r.candidates.map(h=>!!h.is_weighted)).size>1?'[data-field=candidate]':r.matchMode==='group'&&!r.equivalent?'[data-field=equivalent]':!r.hit?(r.hits.length?'[data-field=hit]':'[data-field=query]'):r.mode==='units'&&!(Number(r.grams)>=10)?'[data-field=grams]':'[data-field=amount]');
+    const r=get(id), target=el.querySelector(r.suggested&&!problem(r)?'[data-import-action=next]':r.matchMode==='group'&&!r.candidates.length?(r.hits.length?'[data-field=candidate]':'[data-field=query]'):r.matchMode==='group'&&!r.massMode&&new Set(r.candidates.map(h=>!!h.is_weighted)).size>1?'[data-field=candidate]':r.matchMode==='group'&&!r.equivalent?'[data-field=equivalent]':!r.hit?(r.hits.length?'[data-field=hit]':'[data-field=query]'):r.massMode&&r.matchMode==='group'?'[data-field=targetKg]':r.mode==='units'&&!(Number(r.grams)>=10)?'[data-field=grams]':'[data-field=amount]');
     el.scrollIntoView({block:'center'});target?.focus({preventScroll:true});
   }
   function summary(){
@@ -146,13 +164,13 @@
       ${alternatives?`<div class="import-actions">חלופות לחיפוש: ${alternatives}</div>`:''}
       <p class="import-status" role="status">${esc(r.status)}</p>
       <label>סוג התאמה<select data-field="matchMode"><option value="single" ${!group?'selected':''}>מוצר מדויק — אותו מוצר בכל רשת</option><option value="group" ${group?'selected':''}>דרישה כללית / חלופות — מוצר מתאים בכל סניף</option></select></label>
-      ${group?`${r.missing.length?`<p class="import-warning">${r.missing.length} חלופות שאושרו בעבר לא נמצאו. הן לא יוסרו מהזיכרון ללא אישורך.</p><button type="button" class="ghost" data-import-action="drop-missing">הסר חלופות חסרות מדרישה זו</button>`:''}<label>סנן הצעות (שם, מותג, ברקוד או גודל אריזה)<input type="search" data-field="filter" value="${esc(r.filter)}" placeholder="למשל סוגת 1 קג" maxlength="200"></label><p class="import-filter-count" role="status"></p><div class="import-candidates"><p class="sheet-note">סמן רק מוצרים שעומדים בדרישה. חלופות מסומנות נשארות מוצגות גם בעת סינון. חיפוש בקטלוג למעלה יאפשר למצוא מוצרים נוספים.</p>
-      ${r.hits.map(h=>`<label class="import-candidate"><input type="checkbox" data-field="candidate" value="${esc(h.key)}" ${candidates.includes(h.key)?'checked':''}> <span dir="auto">${esc(desc(h))}</span></label>`).join('')||'<p>אין הצעות עדיין. שנה את החיפוש או לחץ חפש.</p>'}
-      ${r.candidates.filter(h=>!r.hits.some(x=>x.key===h.key)).map(h=>`<label class="import-candidate"><input type="checkbox" data-field="candidate" value="${esc(h.key)}" checked> <span dir="auto">${esc(desc(h))} (נבחר בחיפוש קודם)</span></label>`).join('')}
-      <label ${r.candidates.length===1?'hidden':''}><input type="checkbox" data-field="equivalent" ${r.equivalent?'checked':''} ${r.candidates.length<2?'disabled':''}> אישרתי שכל החלופות מתאימות לדרישה, וניתן להשתמש באותה כמות (או משקל) בכל אחת</label><p class="sheet-note">עד 20 מוצרים. מחיר של מוצר אחד יחושב בכל סניף; אין הבטחת מלאי. שינוי חיפוש מאפשר להוסיף חלופות נוספות.</p></div>`: `
+      ${group?`<label>השווה חלופות לפי<select data-field="massMode"><option value="same" ${!r.massMode?'selected':''}>אותה כמות של אריזות / יחידות</option><option value="mass" ${r.massMode?'selected':''}>משקל כולל (אריזות בגדלים שונים)</option></select></label>${r.massMode?`<label>משקל כולל מבוקש (ק״ג)<input type="number" data-field="targetKg" min="0.01" max="999" step="0.001" value="${esc(r.targetKg)}"></label><p class="sheet-note">מספר האריזות מעוגל כלפי מעלה. ניתן לשנות אותו, לתקן את המשקל או להסיר חלופה עם עודף.</p>`:''}${r.missing.length?`<p class="import-warning">${r.missing.length} חלופות שאושרו בעבר לא נמצאו. הן לא יוסרו מהזיכרון ללא אישורך.</p><button type="button" class="ghost" data-import-action="drop-missing">הסר חלופות חסרות מדרישה זו</button>`:''}<label>סנן הצעות (שם, מותג, ברקוד או גודל אריזה)<input type="search" data-field="filter" value="${esc(r.filter)}" placeholder="למשל סוגת 1 קג" maxlength="200"></label><p class="import-filter-count" role="status"></p><div class="import-candidates"><p class="sheet-note">סמן רק מוצרים שעומדים בדרישה. חלופות מסומנות נשארות מוצגות גם בעת סינון. חיפוש בקטלוג למעלה יאפשר למצוא מוצרים נוספים.</p>
+      ${r.hits.map(h=>`<label class="import-candidate"><input type="checkbox" data-field="candidate" value="${esc(h.key)}" ${candidates.includes(h.key)?'checked':''}> <span dir="auto">${esc(desc(h))}</span></label>${planEditor(r,h)}`).join('')||'<p>אין הצעות עדיין. שנה את החיפוש או לחץ חפש.</p>'}
+      ${r.candidates.filter(h=>!r.hits.some(x=>x.key===h.key)).map(h=>`<label class="import-candidate"><input type="checkbox" data-field="candidate" value="${esc(h.key)}" checked> <span dir="auto">${esc(desc(h))} (נבחר בחיפוש קודם)</span></label>${planEditor(r,h)}`).join('')}
+      <label ${r.candidates.length===1?'hidden':''}><input type="checkbox" data-field="equivalent" ${r.equivalent?'checked':''} ${r.candidates.length<2?'disabled':''}> ${r.massMode?'אישרתי את החלופות והכמויות, לרבות עודף אם מוצג':'אישרתי שכל החלופות מתאימות לדרישה, וניתן להשתמש באותה כמות (או משקל) בכל אחת'}</label><p class="sheet-note">עד 20 מוצרים. מחיר של מוצר אחד יחושב בכל סניף; אין הבטחת מלאי. שינוי חיפוש מאפשר להוסיף חלופות נוספות.</p></div>`: `
       <label>מוצר מהקטלוג<select data-field="hit"><option value="">בחר מוצר…</option>${r.hits.map(h=>`<option value="${esc(h.key)}" ${selected===h.key?'selected':''}>${esc(desc(h))}</option>`).join('')}</select></label>`}
       ${r.hit&&!group?`<div class="import-selected" dir="auto">${esc(desc(r.hit))}</div>`:''}
-      <div class="import-quantity"><label>כמות<input type="number" data-field="amount" min="0.01" max="999" step="${r.mode==='kg'?'0.001':'1'}" value="${esc(r.amount)}"></label>
+      <div class="import-quantity" ${group&&r.massMode?'hidden':''}><label>כמות<input type="number" data-field="amount" min="0.01" max="999" step="${r.mode==='kg'?'0.001':'1'}" value="${esc(r.amount)}"></label>
       <label>יחידת מידה<select data-field="mode">${!r.hit||weighted?`<option value="units" ${r.mode==='units'?'selected':''}>יחידות (המרה למשקל)</option><option value="kg" ${r.mode==='kg'?'selected':''}>ק״ג</option>`:''}${!r.hit||!weighted?`<option value="packs" ${r.mode==='packs'?'selected':''}>יחידות / אריזות</option>`:''}</select></label>
       ${r.mode==='units'&&weighted?`<label>גרם ליחידה<input type="number" data-field="grams" min="10" max="20000" step="1" value="${esc(r.grams)}" placeholder="משקל משוער"></label>`:''}</div>
       <p class="import-validation" role="status"></p><div class="import-actions"><button type="button" class="primary" data-import-action="next">סיים ועבור לפריט הבא</button><button class="ghost" type="button" data-import-action="remove">אל תייבא פריט זה</button></div></div></article>`;
@@ -171,13 +189,14 @@
     const state=el.querySelector('.import-validation-state'), quantity=el.querySelector('.import-validation');
     state.textContent=!r.enabled?'לא ייובא':r.pending?'… מחפש בקטלוג':reason?'✱ דורש טיפול: '+reason:r.matchMode==='group'?'✓ מוכן: '+r.candidates.length+' חלופות מאושרות':'✓ מוכן: מוצר מדויק נבחר';
     state.classList.toggle('import-warning',r.enabled&&!r.pending&&!!reason);state.classList.toggle('import-needs-fix',r.enabled&&!r.pending&&!!reason);
-    let amount='';try{const it=P.item(r.hit,r.mode,r.amount,r.grams,ProduceQty);amount=r.hit.is_weighted?`משקל לסל: ${it.unit_count?'≈ ':''}${it.qty} ק״ג`:`כמות לסל: ${it.qty} אריזות/יחידות`;quantity.textContent=amount;quantity.classList.remove('import-warning');}
+    let amount='';try{const it=draftItem(r);amount=it.candidate_plan?`משקל מבוקש: ${it.qty} ק״ג`:r.hit.is_weighted?`משקל לסל: ${it.unit_count?'≈ ':''}${it.qty} ק״ג`:`כמות לסל: ${it.qty} אריזות/יחידות`;quantity.textContent=amount;quantity.classList.remove('import-warning');}
     catch(e){quantity.textContent=r.enabled?e.message:'';quantity.classList.toggle('import-warning',r.enabled);}
     el.querySelector('.import-compact-summary').textContent=[r.matchMode==='group'?`${r.candidates.length} חלופות`:r.hit?.name||'',amount,r.rememberedNow?'נשמר לייבואים הבאים':''].filter(Boolean).join(' · ');
     quantity.classList.toggle('import-needs-fix',r.enabled&&!r.pending&&!!reason);
     if(r.enabled&&reason){quantity.textContent=reason;quantity.classList.add('import-warning');}
     else if(r.rememberedNow&&r.enabled){quantity.textContent+=' · ההתאמה נשמרה לייבואים הבאים';}
-    el.querySelector('[data-import-action=next]').disabled=busy||(r.enabled&&!!reason&&reason!==APPROVAL);
+    el.querySelector('[data-import-action=next]').disabled=busy||(r.enabled&&!!reason&&!isApproval(reason));
+    for(const panel of el.querySelectorAll('[data-plan-key]')){const h=r.candidates.find(x=>x.key===panel.dataset.planKey);if(h)panel.querySelector('.import-plan-preview').textContent=planText(r,h);}
     filterCandidates(r,el);
   }
   function render(){list.innerHTML=rows.map(rowHTML).join('');summary();}
@@ -196,8 +215,12 @@
       if(!current())return;r.hits=[...hits.values()];r.status=r.hits.length?`${r.hits.length} הצעות מהקטלוג — בדוק התאמה לדרישה`:(r.candidates.length?'לא נמצאו הצעות נוספות — החלופות שסימנת נשמרו':'לא נמצאו מוצרים — שנה את החיפוש או בטל סימון');
       if(auto){
         const remembered=rememberedFor(r);
-        if(Array.isArray(remembered)){
-          r.matchMode='group';r.candidates=remembered.map(k=>hits.get(k)).filter(Boolean);r.missing=remembered.filter(k=>!hits.has(k));r.equivalent=r.candidates.length===remembered.length&&new Set(r.candidates.map(h=>!!h.is_weighted)).size===1;
+        if(Array.isArray(remembered)||remembered?.keys){
+          const keys=Array.isArray(remembered)?remembered:remembered.keys;
+          if(!Array.isArray(remembered)){r.massChosen=true;r.massMode=true;r.targetKg=Math.round(remembered.kgPerCount*r.qty*1000)/1000;for(const k of keys)if(Number.isInteger(remembered.sizes[k]))r.sizes.set(k,remembered.sizes[k]);}
+          r.matchMode='group';r.candidates=keys.map(k=>hits.get(k)).filter(Boolean);r.missing=keys.filter(k=>!hits.has(k));r.equivalent=r.candidates.length===keys.length&&(r.massMode||new Set(r.candidates.map(h=>!!h.is_weighted)).size===1);
+          if(!r.massMode&&differingSizes(r)){r.equivalent=false;r.suggested=true;}
+          if(r.massMode&&r.candidates.some(h=>{try{return P.purchase(r.targetKg,specFor(r,h)).extra>0;}catch{return false;}}))r.suggested=true;
           selectHit(r,r.candidates[0]);r.status=r.equivalent?'חלופות שאישרת בעבר — אפשר לערוך או להוסיף':'חלק מהחלופות השמורות לא נמצאו בחיפוש הנוכחי — בדוק והוסף לפי הצורך';
         }else if(hits.has(remembered)){r.matchMode='single';selectHit(r,hits.get(remembered));r.status='התאמה שאישרת בעבר';}
         else if(!remembered&&r.hits.length===1){
@@ -253,12 +276,14 @@
   list.addEventListener('input',e=>{
     const r=get(+e.target.closest('[data-import-id]')?.dataset.importId), f=e.target.dataset.field;if(!r||!f)return;
     if(f==='filter'){r.filter=e.target.value;filterCandidates(r,e.target.closest('.import-row'));return;}
+    if(['targetKg','packGrams','packCount'].includes(f)){if(f==='targetKg'){r.targetKg=e.target.value;r.packOverrides.clear();for(const input of e.target.closest('.import-row').querySelectorAll('[data-field=packCount]'))input.value='';}else if(f==='packGrams'){r.sizes.set(e.target.dataset.key,e.target.value);r.packOverrides.delete(e.target.dataset.key);const panel=e.target.closest('[data-plan-key]');panel.querySelector('[data-field=packCount]').value='';}else r.packOverrides.set(e.target.dataset.key,e.target.value);r.rememberedNow=false;r.suggested=true;validate(r);summary();return;}
     if(['amount','grams'].includes(f)){r[f]=e.target.value;validate(r);summary();}
     if(f==='query'){r.rememberedNow=false;r.query=e.target.value;r.seq++;r.pending=false;r.status='החיפוש השתנה — לחץ חפש';if(r.matchMode!=='group'){r.hit=null;r.hits=[];}const el=e.target.closest('.import-row');const picker=el.querySelector('[data-field=hit]');if(picker)picker.innerHTML='<option value="">בחר מוצר…</option>';el.querySelector('.import-selected')?.remove();el.querySelector('.import-status').textContent=r.status;validate(r);summary();}
   });
   list.addEventListener('change',e=>{
     const r=get(+e.target.closest('[data-import-id]')?.dataset.importId), f=e.target.dataset.field;if(!r||!f)return;
     if(f==='enabled'){r.enabled=e.target.checked;validate(r);summary();if(r.enabled&&r.seq===0&&r.query)search(r,true);}
+    if(f==='massMode'){if(!r.massMode&&e.target.value==='mass'&&!r.measure&&!r.massChosen){const g=P.packGrams(r.candidates[0]||{});if(g>0)r.targetKg=Math.round(g*r.qty)/1000;}r.massChosen=true;r.massMode=e.target.value==='mass';r.equivalent=r.candidates.length===1;r.suggested=true;r.rememberedNow=false;redraw(r);}
     if(f==='matchMode'){
       r.suggested=false;r.rememberedNow=false;r.matchMode=e.target.value;r.equivalent=false;r.candidates=[];r.missing=[];selectHit(r,null);redraw(r);
     }
@@ -266,6 +291,7 @@
       const h=[...r.hits,...r.candidates].find(x=>x.key===e.target.value);if(!h)return;
       if(e.target.checked&&r.candidates.length>=20){say('עד 20 חלופות לכל דרישה');redraw(r);return;}
       const previous=r.candidates[0];r.candidates=e.target.checked?[...r.candidates,h]:r.candidates.filter(x=>x.key!==h.key);
+      if(!r.massChosen&&!r.massMode&&differingSizes(r)){r.massMode=true;const g=P.packGrams(r.candidates[0]);if(!r.measure&&g>0)r.targetKg=Math.round(g*r.qty)/1000;}
       r.suggested=false;r.rememberedNow=false;if(r.candidates.length===1)r.equivalent=true;else if(e.target.checked||!r.candidates.length)r.equivalent=false;if(previous!==r.candidates[0]){const same=previous&&r.candidates[0]&&!!previous.is_weighted===!!r.candidates[0].is_weighted;if(same)r.hit=r.candidates[0];else selectHit(r,r.candidates[0]);}redraw(r);
     }
     if(f==='equivalent'){r.equivalent=r.candidates.length===1||(r.candidates.length>1&&e.target.checked);r.rememberedNow=false;validate(r);summary();}
@@ -283,7 +309,7 @@
     if(b.dataset.importAction==='toggle'){if(activeId===r.id){activeId=null;render();}else activate(r.id);}
     if(b.dataset.importAction==='next'){
       const reason=reviewProblems().get(r.id);
-      if(r.enabled&&reason&&reason!==APPROVAL)return;
+      if(r.enabled&&reason&&!isApproval(reason))return;
       if(r.enabled){
         r.suggested=false;
         r.rememberedNow=rememberRow(r);

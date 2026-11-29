@@ -40,5 +40,13 @@ with tempfile.TemporaryDirectory(prefix='sal-import-') as tmp:
                 assert r.status_code==200 and r.json()['items']==items[1:]
                 assert (await h.put(f'/api/carts/{cid}',json={'items':[]},headers={'Origin':'https://evil.example'})).status_code==403
                 assert (await h.get(f'/api/carts/{cid}')).json()['items']==items[1:]
+                mass={'key':b,'name':'Synthetic mass','qty':.4,'candidate_keys':[b], 'candidate_plan':{b:{'grams':200}}}
+                r=await h.put(f'/api/carts/{cid}',json={'items':[mass]})
+                assert r.status_code==200 and r.json()['items']==[mass],r.text
+                assert (await h.get(f'/api/carts/{cid}')).json()['items']==[mass]
+                invalid=dict(mass,candidate_plan={b:{'grams':200,'packs':1}})
+                assert (await h.put(f'/api/carts/{cid}',json={'items':[invalid]})).status_code==422
+                assert (await h.post('/api/compare',json={'items':[invalid]})).status_code==422
+                assert (await h.get(f'/api/carts/{cid}')).json()['items']==[mass]
     asyncio.run(run())
 print('shopping import actual local search/cart API OK')

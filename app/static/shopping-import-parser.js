@@ -96,6 +96,24 @@ const ShoppingImport = (() => {
     else throw new Error('יחידת המידה אינה מתאימה למוצר');
     return out;
   }
+  // Only explicit mass metadata is used; do not infer a pack size from arbitrary digits in a name.
+  function packGrams(hit) {
+    if(hit.is_weighted)return 0;
+    const unit=normalize(hit.unit||'').toLowerCase().replace(/["״'׳.]/g,'');
+    const q=number(hit.quantity||'');
+    const scale=/^(?:קג|קילו|קילוגרם|kg|kilogram|kilograms)$/u.test(unit)?1000:/^(?:ג|גר|גרם|גרמים|g|gr|gram|grams)$/u.test(unit)?1:0;
+    const g=q*scale;
+    return scale&&Number.isInteger(g)&&g>=1&&g<=999000?g:null;
+  }
+  function purchase(target, spec) {
+    const kg=Number(target), g=spec.grams, need=Math.round(kg*1000);
+    if(!Number.isFinite(kg)||kg<.01||kg>999||Math.abs(kg*1000-need)>1e-6)throw new Error('הזן משקל כולל תקין (0.01–999 ק״ג)');
+    if(!Number.isInteger(g)||g<0||g>999000)throw new Error('הזן משקל אריזה בגרמים');
+    if(g===0)return {qty:kg,grams:need,extra:0};
+    const qty=spec.packs??Math.ceil(need/g), total=qty*g;
+    if(!Number.isInteger(qty)||qty<1||qty>999||total<need||total>999000)throw new Error('מספר האריזות חייב לכסות את המשקל המבוקש');
+    return {qty,grams:total,extra:total-need};
+  }
   function merge(base, added, allow, produce) {
     const out=base.map(x=>({...x})), keys=new Map(out.map((x,i)=>[x.key,i]));
     for(const x of added) {
@@ -111,5 +129,5 @@ const ShoppingImport = (() => {
     if(out.length>MAX_ROWS)throw new Error('בסל ניתן לשמור עד 400 מוצרים');
     return out;
   }
-  return {parse,parseLine,suggestion,item,merge,normalize,MAX_ROWS,MAX_TEXT};
+  return {parse,parseLine,suggestion,item,merge,normalize,packGrams,purchase,MAX_ROWS,MAX_TEXT};
 })();

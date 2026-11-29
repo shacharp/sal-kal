@@ -125,7 +125,7 @@ def connect(path=None):
     con.executescript(SCHEMA + USER_SCHEMA)
     _migrate(con)
     # Add after copying legacy cart tables, which contain only the original five columns.
-    for col, sql_type in (("unit_count", "INTEGER"), ("unit_grams", "INTEGER"), ("candidate_keys", "TEXT")):
+    for col, sql_type in (("unit_count", "INTEGER"), ("unit_grams", "INTEGER"), ("candidate_keys", "TEXT"), ("candidate_plan", "TEXT")):
         if col not in {r[1] for r in con.execute("PRAGMA u.table_info(cart_items)")}:
             try:
                 con.execute(f"ALTER TABLE u.cart_items ADD COLUMN {col} {sql_type}")

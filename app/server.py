@@ -31,7 +31,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 
 from . import db as dbmod
-from . import auth, backfill, board, botcheck, branch_review, catalog, commute, credit_sources, engine, geo, guard, places, reports, shopping_area, stats, trust
+from . import auth, backfill, board, botcheck, branch_review, candidate_quantity, catalog, commute, credit_sources, engine, geo, guard, places, reports, shopping_area, stats, trust
 from . import privacy as private_policy
 from .images import PHOTO_DIR, photo_path, want as want_photos
 from .chains import BRAND_HE, chain_name, clean_place, walk_in
@@ -2040,9 +2040,13 @@ def _items(raw, n):
     for i in (raw if isinstance(raw, list) else [])[:n]:
         if isinstance(i, dict) and isinstance(i.get("key"), str) and 0 < len(i["key"]) <= 40:
             try:
-                q = float(i.get("qty") or 1)
-            except (TypeError, ValueError):
+                q = float(i.get("qty") if "candidate_plan" in i else i.get("qty") or 1)
+            except (TypeError, ValueError, OverflowError):
+                if "candidate_plan" in i:
+                    raise HTTPException(422, "משקל כולל לא תקין")
                 continue
+            if "candidate_plan" in i and (isinstance(i.get("qty"), bool) or not .01 <= q <= 999 or not i.get("candidate_keys") or "unit_count" in i or "unit_grams" in i):
+                raise HTTPException(422, "משקל או קבוצת חלופות לא תקינים")
             if q == q:  # not NaN
                 item = {**i, "qty": max(0.01, min(999.0, q))}
                 count, grams = i.get("unit_count"), i.get("unit_grams")
@@ -2064,7 +2068,7 @@ def _items(raw, n):
 
 
 def _validate_candidates(c, items):
-    if not any(i.get("candidate_keys") for i in items):
+    if not any(i.get("candidate_keys") or "candidate_plan" in i for i in items):
         return
     used = set()
     for i in items:
@@ -2076,9 +2080,14 @@ def _validate_candidates(c, items):
             continue
         rows = c.execute(f"SELECT key,is_weighted FROM products WHERE key IN ({','.join('?' * len(keys))})", keys).fetchall()
         # A removed catalog entry stays in the saved group as an unavailable candidate.
-        # Mixed weight/pack units are never interchangeable.
+        # Mixed weight/pack units require an explicit mass-based purchase plan.
         types = {bool(r[1]) for r in rows}
-        if len(types) > 1 or (i.get("unit_count") and types == {False}):
+        if "candidate_plan" in i:
+            try:
+                candidate_quantity.validate(i, dict(rows))
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+        elif len(types) > 1 or (i.get("unit_count") and types == {False}):
             raise HTTPException(422, "אין לערבב מוצרים לפי משקל ומוצרים באריזות באותה קבוצת חלופות")
 
 
@@ -2383,8 +2392,8 @@ def _write_items(c, cid, items):
         part = unnamed[k:k + 500]
         named.update(c.execute(f"SELECT key, name FROM products WHERE key IN ({','.join('?' * len(part))})", part).fetchall())
     c.execute("DELETE FROM cart_items WHERE cart_id=?", (cid,))
-    c.executemany("INSERT OR REPLACE INTO cart_items(cart_id, key, qty, name, position, unit_count, unit_grams, candidate_keys) VALUES(?,?,?,?,?,?,?,?)",
-                  [(cid, i["key"], i["qty"], str(i.get("name") or named.get(i["key"]) or "")[:200], n, i.get("unit_count"), i.get("unit_grams"), json.dumps(i["candidate_keys"]) if i.get("candidate_keys") else None)
+    c.executemany("INSERT OR REPLACE INTO cart_items(cart_id, key, qty, name, position, unit_count, unit_grams, candidate_keys, candidate_plan) VALUES(?,?,?,?,?,?,?,?,?)",
+                  [(cid, i["key"], i["qty"], str(i.get("name") or named.get(i["key"]) or "")[:200], n, i.get("unit_count"), i.get("unit_grams"), json.dumps(i["candidate_keys"]) if i.get("candidate_keys") else None, json.dumps(i["candidate_plan"]) if "candidate_plan" in i else None)
                    for n, i in enumerate(items)])
 
 

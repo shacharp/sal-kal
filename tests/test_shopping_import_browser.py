@@ -32,6 +32,7 @@ with sync_playwright() as p:
           const q=new URL(path,'http://localhost').searchParams.get('q');
           if(q.includes('חסה'))return [{key:'7296073413233',name:'חסה עגולה',quantity:'200',unit:'גרם',is_weighted:0}];
           if(q.includes('בצל'))return [{key:'123:45',code:'45',name:'בצל לבן',is_weighted:1}];
+          if(q.includes('בקר'))return [{key:'beef1',name:'בקר טחון גדול',quantity:'1.00',unit:'קילוגרם',is_weighted:0},{key:'beef2',name:'בקר טחון קטן',quantity:'500.00',unit:'גרם',is_weighted:0},{key:'beef3',name:'בקר טחון מעדניה',is_weighted:1},{key:'beef4',name:'בקר טחון אריזה לא ידועה',is_weighted:0}];
           if(q.includes('קמח'))return [{key:'11111111',name:'קמח לבן סוגת 1 קג',is_weighted:0},{key:'22222222',name:'קמח לבן רמי 1 קג',is_weighted:0},{key:'123:45',name:'קמח במשקל',is_weighted:1}];
           if(q.includes('חמאה')||q==='12345678')return [{key:'12345678',code:'12345678',name:'חמאה 200 גרם',is_weighted:0}];
           return [];
@@ -226,6 +227,44 @@ with sync_playwright() as p:
     assert page.locator('#import-commit').is_disabled()
     assert 'הצעה יחידה' in row.locator('.import-validation-state').inner_text()
     assert page.evaluate('S.cart.items.length')==0
+    page.locator('#import-close').click()
+    start_import('בקר טחון 500ג')
+    row.locator('[data-import-action=toggle]').click()
+    assert row.locator('[data-field=massMode]').input_value()=='mass'
+    assert row.locator('[data-field=targetKg]').input_value()=='0.5'
+    row.locator('[data-field=candidate][value="beef1"]').check()
+    row.locator('[data-field=candidate][value="beef2"]').check()
+    row.locator('[data-field=candidate][value="beef3"]').check()
+    assert 'עודף 500 גרם' in row.locator('[data-plan-key="beef1"]').inner_text()
+    assert '1 אריזות' in row.locator('[data-plan-key="beef2"]').inner_text()
+    row.locator('[data-field=targetKg]').fill('1')
+    assert '2 אריזות' in row.locator('[data-plan-key="beef2"]').inner_text()
+    row.locator('[data-field=candidate][value="beef4"]').check()
+    assert row.locator('[data-import-action=next]').is_disabled()
+    assert 'משקל אריזה' in row.locator('.import-validation').inner_text()
+    row.locator('[data-field=packGrams][data-key="beef4"]').fill('250')
+    assert '4 אריזות' in row.locator('[data-plan-key="beef4"]').inner_text()
+    row.locator('[data-field=candidate][value="beef4"]').uncheck()
+    row.locator('[data-field=equivalent]').check()
+    row.locator('[data-field=packCount][data-key="beef2"]').fill('1')
+    assert row.locator('[data-import-action=next]').is_disabled()
+    assert 'לכסות' in row.locator('.import-validation').inner_text()
+    row.locator('[data-field=packCount][data-key="beef2"]').fill('3')
+    assert 'עודף 500 גרם' in row.locator('[data-plan-key="beef2"]').inner_text()
+    assert row.locator('[data-import-action=next]').is_enabled()
+    row.locator('[data-import-action=next]').click()
+    assert page.locator('#import-commit').is_enabled()
+    page.locator('#import-commit').click()
+    page.locator('#shopping-import').wait_for(state='hidden')
+    item=page.evaluate('S.cart.items[0]')
+    assert item['qty']==1 and item['candidate_plan']=={'beef1':{'grams':1000},'beef2':{'grams':500,'packs':3},'beef3':{'grams':0}},item
+    page.evaluate('S.cart.items=[]')
+    start_import('בקר טחון 500ג')
+    assert row.locator('[data-field=targetKg]').input_value()=='1'
+    assert row.locator('[data-field=candidate][value="beef2"]').is_checked()
+    assert row.locator('[data-field=packCount][data-key="beef2"]').input_value()==''
+    assert page.locator('#import-commit').is_enabled()
+    page.locator('#import-close').click()
     assert not errors, errors
     assert page.evaluate("calls.every(c=>c.path.startsWith('/api/search?')||c.path==='/api/carts/1')")
     browser.close()

@@ -75,9 +75,10 @@ const countText = (covered, isFull, n = nCompared(), noun = '') => !n ? t('Not c
   : noun ? t('{a} of {n} products', { a: covered, n }) : t('{a} of {n}', { a: covered, n });
 const priceUnit = key => S.meta[key]?.is_weighted ? perKg() : '';
 const unitsText = it => t('{n} units', { n: it.unit_count });
-const cartQtyText = (it, kg) => ProduceQty.inUnits(it) ? `${unitsText(it)} ≈ ${fmtQty(it.qty, true)}` : fmtQty(it.qty, kg);
+const cartQtyText = (it, kg) => ProduceQty.inUnits(it) ? `${unitsText(it)} ≈ ${fmtQty(it.qty, true)}` : fmtQty(it.qty, kg || !!it.candidate_plan);
 const estimateMoney = n => `≈ ${money(n)}`;
 function weightControls(it, kg) {
+  if (it.candidate_plan) return '';
   if (!kg && !ProduceQty.inUnits(it)) return '';
   return ProduceQty.inUnits(it)
     ? `<button type="button" class="weight-choice" data-weight-grams title="${t('Change estimated grams per unit')}">${t('{n} g/unit', {n: it.unit_grams})}</button><button type="button" class="weight-choice" data-weight-kg>${t('Use kg')}</button>`
@@ -178,10 +179,11 @@ const pinned = () => { const ch = S.result?.chains || []; return ch.find(c => St
 const lineAt = (c, key) => c ? view(c)?.lines.find(l => l.key === key) : null;
 const wide = () => matchMedia('(min-width: 1100px)').matches;
 
+const selectedQuantity = l => l?.target_kg!=null ? `${l.selected_weighted?l.selected_qty+' ק״ג':l.selected_qty+' אריזות'} · ${l.selected_grams/1000} ק״ג${l.excess_grams?' · עודף '+l.excess_grams+' גרם':''}` : '';
 const groupMissing = l => l?.candidate_reason==='unconfirmed'?'יש מחיר לחלופה, אך הוא לא עבר אימות':'אין נתוני מחיר עדכניים לחלופות שאישרת בסניף';
 function itemNote(it, c, l) {
   const m = S.meta[it.key] || {}, kg = m.is_weighted;
-  if(it.candidate_keys){const status=l?.selected_name?` · נבחר: ${esc(l.selected_name)}`:l?.status==='missing'?' · '+groupMissing(l):'';return `${it.candidate_keys.length} חלופות מאושרות${status}`;}
+  if(it.candidate_keys){const status=l?.selected_name?` · נבחר: ${esc(l.selected_name)}${selectedQuantity(l)?' · '+esc(selectedQuantity(l)):''}`:l?.status==='missing'?' · '+groupMissing(l):'';return `${it.candidate_keys.length} חלופות מאושרות${status}`;}
   if (!l) return metaHTML(it);
   const each = p => ProduceQty.inUnits(it) ? `${esc(cartQtyText(it, kg))} × ${money(p)}${perKg()}` : it.qty !== 1 ? `${fmtQty(it.qty, kg)} × ${money(p)}` : money(p) + (kg ? perKg() : '');
   if (l.status === 'missing') return `<span class="warn">${t('Not at {chain}', { chain: esc(cn(c.name)) })}</span>`;
@@ -224,7 +226,7 @@ function renderBasket() {
   const keep = li && { i: li.dataset.i, val: a.matches('input') ? a.value : null,
                        sel: a.matches('input') ? 'input' : `[data-step="${a.dataset.step}"]` };
   $('#drawer-items').innerHTML = items.map((it, i) => {
-    const m = S.meta[it.key] || {}, units = ProduceQty.inUnits(it), kg = m.is_weighted || units, l = lineAt(c, it.key), last = units ? it.unit_count <= 1 : it.qty <= (kg ? 0.1 : 1);
+    const m = S.meta[it.key] || {}, units = ProduceQty.inUnits(it), kg = m.is_weighted || units || !!it.candidate_plan, l = lineAt(c, it.key), last = units ? it.unit_count <= 1 : it.qty <= (kg ? 0.1 : 1);
     return `<li class="item${kg ? ' weighted-item' : ''}${it.key === S.lastAdded ? ' added' : ''}${itemClass(l)}" data-i="${i}">
       <span class="lc-thumb">${PH}${it.candidate_keys?'':photo(m)}</span>
       <span class="item-name" dir="auto">${esc(it.name || m.name || it.key)}</span>
@@ -378,7 +380,16 @@ function setQty(i, q) {
   const it = S.cart.items[i];
   if (!it || !Number.isFinite(q)) return renderBasket();
   if (q <= 0) return removeAt(i);
-  if (ProduceQty.inUnits(it)) {
+  if (it.candidate_plan) {
+    const target=ProduceQty.roundKg(Math.min(999,Math.max(.01,q)));
+    if(target===it.qty)return renderBasket();
+    const plan=Object.fromEntries(Object.entries(it.candidate_plan).map(([k,s])=>[k,{grams:s.grams}]));
+    let excess=false;
+    try{for(const spec of Object.values(plan))if(ShoppingImport.purchase(target,spec).extra)excess=true;}
+    catch(e){toast(e.message,null,null,'warn');return renderBasket();}
+    if(!window.confirm('שינוי המשקל הכולל מחשב מחדש את מספר האריזות ומבטל כמויות ידניות.'+(excess?' חלק מהחלופות יחייבו רכישה של משקל עודף.':'')+' להמשיך?'))return renderBasket();
+    it.qty=target;it.candidate_plan=plan;
+  } else if (ProduceQty.inUnits(it)) {
     if (!ProduceQty.set(it, Math.round(q), it.unit_grams)) return renderBasket();
   } else {
     it.qty = Math.min(999, Math.max(S.meta[it.key]?.is_weighted ? 0.01 : 1, S.meta[it.key]?.is_weighted ? ProduceQty.roundKg(q) : Math.round(q)));
@@ -396,7 +407,7 @@ function removeAt(i) {
 $('#drawer-items').addEventListener('click', e => {
   const li = e.target.closest('.item'), step = e.target.closest('[data-step]'), dq = e.target.closest('[data-dealqty]');
   if (li && step) return stepCart(S.cart.items[+li.dataset.i].key, +step.dataset.step);
-  if (li && dq) { const it = S.cart.items[+li.dataset.i]; ProduceQty.asKg(it); return setQty(+li.dataset.i, +dq.dataset.dealqty); }  // deal thresholds are canonical kg or item quantity
+  if (li && dq) { const it = S.cart.items[+li.dataset.i]; if(it.candidate_plan)return toast('שנה את המשקל המבוקש בסל; סף המבצע מתייחס לאריזות של החלופה שנבחרה.',null,null,'warn'); ProduceQty.asKg(it); return setQty(+li.dataset.i, +dq.dataset.dealqty); }  // deal thresholds are canonical kg or item quantity
   if (!li) return;
   const it = S.cart.items[+li.dataset.i];
   if (e.target.closest('[data-weight-kg]')) { ProduceQty.asKg(it); changed(); }
@@ -529,7 +540,7 @@ function addToCart(h, qty = 1, quiet = false, from = null) {
 function stepCart(key, d) {
   const i = S.cart.items.findIndex(x => x.key === key);
   if (i < 0) return;
-  const it = S.cart.items[i], units = ProduceQty.inUnits(it), step = S.meta[key]?.is_weighted ? 0.1 : 1;
+  const it = S.cart.items[i], units = ProduceQty.inUnits(it), step = S.meta[key]?.is_weighted || it.candidate_plan ? 0.1 : 1;
   haptic('tap');
   if (units) return setQty(i, it.unit_count + d);
   const q = ProduceQty.roundKg(it.qty + d * step);
@@ -2117,14 +2128,14 @@ function lineRow(l) {
   const chips = (l.promo ? ` <span class="chip promo" dir="auto">${esc(l.promo.description || t('Promotion'))}</span>`
       + (l.promo.club ? ` <span class="chip">${t('Club')}</span>` : '') + (l.promo.credit ? ' <span class="chip">אשראי</span>' : '') : '')
     + (l.deals_more?.length ? ' ' + dealsMore(l) : '') + (l.deals_not_counted?.length ? ' ' + notCounted(l) : '');
-  return `<tr><td class="l-name">${name}<small>${esc(it ? cartQtyText(it, kg) : fmtQty(l.qty, kg))} × ${money(l.price)}${chips}</small>${shelf ? `<small class="shelf">${shelf}</small>` : ''}</td>
+  return `<tr><td class="l-name">${name}<small>${esc(selectedQuantity(l) || (it ? cartQtyText(it, kg) : fmtQty(l.qty, kg)))} × ${money(l.price)}${chips}</small>${shelf ? `<small class="shelf">${shelf}</small>` : ''}</td>
     <td class="l-cost${l.promo ? ' promo' : ''}">${l.promo ? `<s>${money(l.full)}</s>` : ''}${it && ProduceQty.inUnits(it) ? estimateMoney(l.cost) : money(l.cost)}</td></tr>`;
 }
 // produce: never in a total; this store's own item, or items with the same name, for you to judge
 function ncRow(l) {
   const it = S.cart.items.find(i => i.key === l.key), m = S.meta[l.key] || {}, kg = m.is_weighted, u = kg ? perKg() : '';
   const name = `<span dir="auto">${esc(it?.name || m.name || l.key)}</span>`, qty = it?.qty ?? l.qty ?? 1;
-  if(l.candidate_group&&Number.isFinite(l.estimated_cost))return `<tr><td class="l-name">${name}<small>נבחר: ${bdi(l.selected_name)} · אומדן</small></td><td class="l-cost">${estimateMoney(l.estimated_cost)}</td></tr>`;
+  if(l.candidate_group&&Number.isFinite(l.estimated_cost))return `<tr><td class="l-name">${name}<small>נבחר: ${bdi(l.selected_name)}${selectedQuantity(l)?' · '+esc(selectedQuantity(l)):''} · אומדן</small></td><td class="l-cost">${estimateMoney(l.estimated_cost)}</td></tr>`;
   if (l.own && l.price != null)
     return `<tr><td class="l-name">${name}<small>${esc(it ? cartQtyText(it, kg) : fmtQty(qty, kg))} × ${money(l.price)}${l.shelf_name ? ` · ${bdi(l.shelf_name)}` : ''}</small></td>
       <td class="l-cost">${it && ProduceQty.inUnits(it) ? estimateMoney(l.price * qty) : money(l.price * qty)}</td></tr>`;
@@ -2486,9 +2497,9 @@ function renderSbs() {
     const have = ls.filter(l => l?.status === 'ok').map(l => l.cost), lo = have.length ? Math.min(...have) : null;
     const differ = have.length > 1 && Math.max(...have) - lo > 0.005;
     if (!produce) { if (lo == null) everywhere = false; else split += lo; }
-    return `<tr${produce ? ' class="unconfirmed"' : ''}><th scope="row"><div class="sb-prod"><span class="sb-thumb">${PH}${photo(m)}</span><span class="sb-name" dir="auto">${esc(it.name || m.name || it.key)}</span><small>${esc(cartQtyText(it, m.is_weighted))}${m.is_weighted ? '' : ' ×'}${produce ? ` · ${t('Not compared')}` : ''}</small></div></th>${ls.map((l, j) => {
+    return `<tr${produce ? ' class="unconfirmed"' : ''}><th scope="row"><div class="sb-prod"><span class="sb-thumb">${PH}${photo(m)}</span><span class="sb-name" dir="auto">${esc(it.name || m.name || it.key)}</span><small>${esc(cartQtyText(it, m.is_weighted))}${m.is_weighted || it.candidate_plan ? '' : ' ×'}${produce ? ` · ${t('Not compared')}` : ''}</small></div></th>${ls.map((l, j) => {
       if (!l || l.status === 'missing') return `<td class="n miss">—<small>${l?.candidate_group?groupMissing(l):t('not sold here')}</small></td>`;
-      if(l.candidate_group&&Number.isFinite(l.estimated_cost))return `<td class="n unc">${estimateMoney(l.estimated_cost)}<small>${bdi(l.selected_name)} · אומדן</small></td>`;
+      if(l.candidate_group&&Number.isFinite(l.estimated_cost))return `<td class="n unc">${estimateMoney(l.estimated_cost)}<small>${bdi(l.selected_name)}${selectedQuantity(l)?' · '+esc(selectedQuantity(l)):''} · אומדן</small></td>`;
       if (l.status === 'not_compared') {
         const p = ncPick(l);
         return p ? `<td class="n unc">${ProduceQty.inUnits(it) ? estimateMoney(p.price * it.qty) : money(p.price * it.qty)}<small>${l.own ? '' : t('Similar') + ' · '}${bdi(p.name || '')}</small></td>` : `<td class="n miss">—<small>${t('not sold here')}</small></td>`;
@@ -2496,7 +2507,7 @@ function renderSbs() {
       if (l.status === 'unconfirmed') return `<td class="n unc">${money(l.full ?? l.price * it.qty)}<small>${unconfText(l)} · ${t('Not counted')}</small></td>`;
       const best = differ && l.cost - lo < 0.005;
       if (best) wins[j]++;
-      return `<td class="n${best ? ' best' : ''}">${ProduceQty.inUnits(it) ? estimateMoney(l.cost) : money(l.cost)}${l.selected_name?`<small>נבחר: ${bdi(l.selected_name)}</small>`:''}${moveTag(cols[j], l)}${l.promo ? `<small class="promo" dir="auto">${esc(l.promo.description || t('deal'))}</small>` : ''}${l.deals_more?.length ? `<small class="more">${l.deals_more.map(dealMoreText).join(' · ')}</small>` : ''}${l.deals_not_counted?.length ? `<small title="${esc(l.deals_not_counted.join(' · '))}">${t('Deal not counted')}</small>` : ''}</td>`;
+      return `<td class="n${best ? ' best' : ''}">${ProduceQty.inUnits(it) ? estimateMoney(l.cost) : money(l.cost)}${l.selected_name?`<small>נבחר: ${bdi(l.selected_name)}${selectedQuantity(l)?' · '+esc(selectedQuantity(l)):''}</small>`:''}${moveTag(cols[j], l)}${l.promo ? `<small class="promo" dir="auto">${esc(l.promo.description || t('deal'))}</small>` : ''}${l.deals_more?.length ? `<small class="more">${l.deals_more.map(dealMoreText).join(' · ')}</small>` : ''}${l.deals_not_counted?.length ? `<small title="${esc(l.deals_not_counted.join(' · '))}">${t('Deal not counted')}</small>` : ''}</td>`;
     }).join('')}</tr>`;
   }).join('');
   const doneCols = cols.filter(full), low = doneCols.length ? Math.min(...doneCols.map(paid)) : null;

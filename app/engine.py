@@ -13,7 +13,7 @@ import time
 from collections import defaultdict
 
 from . import commute, deal_terms, geo, trust
-from . import branch_review, shopping_area
+from . import branch_review, shopping_area, candidate_quantity
 from .chains import DELIVERY_DEFAULTS, chain_name, clean_place, general_web_shop, store_kind, sub_brand
 
 try:
@@ -278,6 +278,7 @@ def compare(con, items, prefs=None, now_int=None, overrides=None, way=None):
     checked_to = int(get_setting(con, "confirmed_through", 0) or 0)
 
     groups = {i["key"]: list(dict.fromkeys(i["candidate_keys"])) for i in items if i.get("candidate_keys")}
+    plans_by_key = {i["key"]: i["candidate_plan"] for i in items if "candidate_plan" in i}
     all_keys = list(dict.fromkeys(keys + [v for g in groups.values() for v in g]))
     products = {}
     for start in range(0, len(all_keys), 500):
@@ -500,17 +501,26 @@ def compare(con, items, prefs=None, now_int=None, overrides=None, way=None):
                     if p is None:
                         continue
                     found = True
+                    spec = plans_by_key.get(k, {}).get(v)
+                    buy_qty, bought_grams = q, None
+                    if spec is not None:
+                        try:
+                            buy_qty, bought_grams = candidate_quantity.purchase(q, spec)
+                        except ValueError:
+                            continue
                     if comparable(v):
-                        line = price_candidate(v, q)
+                        line = price_candidate(v, buy_qty)
                         if line["status"] != "ok":
                             continue
                     elif trusted(v):
-                        line = {"price": p, "full": round(p*q, 2), "cost": round(p*q, 2), "code": _code(v)}
+                        line = {"price": p, "full": round(p*buy_qty, 2), "cost": round(p*buy_qty, 2), "code": _code(v)}
                     else:
                         continue
                     selected_name = line.get("shelf_name") or products[v].get("name") or v
                     options.append({**line, "key": k, "selected_key": v, "selected_name": selected_name,
-                                    "shelf_name": selected_name, "qty": q})
+                                    "shelf_name": selected_name, "qty": buy_qty,
+                                    **({"target_kg": q, "selected_qty": buy_qty, "selected_weighted": not spec["grams"],
+                                        "selected_grams": bought_grams, "excess_grams": bought_grams-round(q*1000)} if spec is not None else {})})
                 if not options:
                     missing.append(k)
                     lines.append({"key": k, "qty": q, "status": "missing", "candidate_group": True,
@@ -605,10 +615,10 @@ def compare(con, items, prefs=None, now_int=None, overrides=None, way=None):
             by_chain[st["chain_id"]]["store"].append(entry)
 
     chains, no_area = [], []
-    for cid, groups in by_chain.items():
+    for cid, channel_groups in by_chain.items():
         name = chain_name(cid, names.get(cid))
-        store_opts = sorted(groups["store"], key=order)
-        online_opts = sorted(groups["online"], key=order)
+        store_opts = sorted(channel_groups["store"], key=order)
+        online_opts = sorted(channel_groups["online"], key=order)
         rule = delivery.get(cid)
         # the price files don't say where a chain delivers: only the user can confirm it delivers to them
         area_ok = bool((rule or {}).get("delivers_here"))
@@ -760,9 +770,11 @@ def _slim(e):
 # ---------------------------------------------------------------- carts
 def cart_items(con, cart_id):
     out = []
-    for r in con.execute("SELECT key, qty, name, unit_count, unit_grams, candidate_keys FROM cart_items WHERE cart_id=? ORDER BY position, rowid", (cart_id,)):
+    for r in con.execute("SELECT key, qty, name, unit_count, unit_grams, candidate_keys, candidate_plan FROM cart_items WHERE cart_id=? ORDER BY position, rowid", (cart_id,)):
         item = {k: v for k, v in dict(r).items() if v is not None}
         if "candidate_keys" in item:
             item["candidate_keys"] = json.loads(item["candidate_keys"])
+        if "candidate_plan" in item:
+            item["candidate_plan"] = json.loads(item["candidate_plan"])
         out.append(item)
     return out
