@@ -680,7 +680,7 @@ def _cap(n, hi, lo=1):
 
 
 @app.get("/api/search")
-def search(q: str, limit: int = 30):
+def search(q: str, limit: int = 30, all_codes: bool = False):
     c = con()
     q, limit = q.strip()[:MAX_QUERY], _cap(limit, 200)
     if not q:
@@ -700,7 +700,7 @@ def search(q: str, limit: int = 30):
         # chain data often lacks the brand ("במבה אסם 80" → "במבה קלאסי 80 גר"): if nothing has
         # every word, fall back to whatever matches the most words
         rows = fts("AND") or (fts("OR") if len(toks) > 1 else [])
-    return _present(c, rows, limit, _tokens(q) or [q])
+    return _present(c, rows, limit, _tokens(q) or [q], all_codes=all_codes and private_policy.enabled())
 
 
 def _comparable(key):
@@ -731,7 +731,7 @@ def _named_sql(c):
             f" AND n.ts >= {int(trust.names_cutoff())}))")
 
 
-def _present(c, rows, limit, toks=None):
+def _present(c, rows, limit, toks=None, all_codes=False):
     """Search-style result list: one entry per weighed product (its chain's own item), best matches first."""
     names = {r["chain_id"]: r["name_he"] for r in c.execute("SELECT chain_id, name_he FROM chains")}
     out, groups = [], {}
@@ -740,7 +740,7 @@ def _present(c, rows, limit, toks=None):
         if d["scope"] == "chain":
             # weighed produce has a different code at every chain: one card per name, priced at its own chain only;
             # chain_count says how many chains have an item of the same name (never priced together)
-            if d["norm"] and len(d["norm"]) >= 2:
+            if not all_codes and d["norm"] and len(d["norm"]) >= 2:
                 if d["norm"] in groups:
                     continue
                 groups[d["norm"]] = d
@@ -2026,7 +2026,9 @@ def compare(body: dict = Body(...)):
         _, way = _way(c, p)
     except (KeyError, TypeError, ValueError, AttributeError):  # malformed places in the request: the saved ones
         p, way = prefs(), None
-    res = engine.compare(c, _items(body.get("items"), MAX_ITEMS), p, overrides=overrides(), way=way)
+    items = _items(body.get("items"), MAX_ITEMS)
+    _validate_candidates(c, items)
+    res = engine.compare(c, items, p, overrides=overrides(), way=way)
     for it in res["items"]:
         it["img"] = _img(it["key"])
     return res
@@ -2051,8 +2053,33 @@ def _items(raw, n):
                 else:
                     item.pop("unit_count", None)
                     item.pop("unit_grams", None)
+                if "candidate_keys" in item:
+                    keys = item["candidate_keys"]
+                    if (not private_policy.enabled() or not isinstance(keys, list) or not 1 <= len(keys) <= 20
+                            or any(not isinstance(k, str) or not 0 < len(k) <= 40 for k in keys)
+                            or i["key"] not in keys or len(set(keys)) != len(keys)):
+                        raise HTTPException(422, "קבוצת מוצרים חלופיים לא תקינה (עד 20 מוצרים)")
                 out.append(item)
     return out
+
+
+def _validate_candidates(c, items):
+    if not any(i.get("candidate_keys") for i in items):
+        return
+    used = set()
+    for i in items:
+        keys = i.get("candidate_keys") or [i["key"]]
+        if used.intersection(keys):
+            raise HTTPException(422, "אותו מוצר משויך לשתי דרישות בסל. יש לאחד או להפריד את המוצרים החלופיים.")
+        used.update(keys)
+        if not i.get("candidate_keys"):
+            continue
+        rows = c.execute(f"SELECT key,is_weighted FROM products WHERE key IN ({','.join('?' * len(keys))})", keys).fetchall()
+        # A removed catalog entry stays in the saved group as an unavailable candidate.
+        # Mixed weight/pack units are never interchangeable.
+        types = {bool(r[1]) for r in rows}
+        if len(types) > 1 or (i.get("unit_count") and types == {False}):
+            raise HTTPException(422, "אין לערבב מוצרים לפי משקל ומוצרים באריזות באותה קבוצת חלופות")
 
 
 def _request_prefs(raw):
@@ -2330,12 +2357,14 @@ def create_cart(body: dict = Body(default={})):
     c = con()
     if c.execute("SELECT count(*) FROM carts WHERE user_id=?", (uid(),)).fetchone()[0] >= MAX_CARTS:
         raise HTTPException(409, "too many carts")
+    items = _items(body.get("items") or [], MAX_ITEMS)
+    _validate_candidates(c, items)
     now = int(time.time())
     name = body.get("name") if isinstance(body.get("name"), str) else ""
     cur = c.execute("INSERT INTO carts(name, created, updated, user_id) VALUES(?,?,?,?)",
                     (name.strip()[:80] or "New basket", now, now, uid()))
     cid = cur.lastrowid
-    _write_items(c, cid, body.get("items") or [])
+    _write_items(c, cid, items)
     c.commit()
     _ev("cart_new", n=len(body.get("items") or []))
     return _cart(c, cid)
@@ -2343,6 +2372,7 @@ def create_cart(body: dict = Body(default={})):
 
 def _write_items(c, cid, items):
     items = _items(items, MAX_ITEMS)
+    _validate_candidates(c, items)
     codes = [i["key"] for i in items if ":" not in i["key"]]
     if codes:  # cart products' photos first: real products only, so a cart can't send the photo fetcher anywhere
         want_photos([r[0] for r in c.execute(f"SELECT code FROM products WHERE scope='global' AND key IN ({','.join('?' * len(codes))})", codes)])
@@ -2353,8 +2383,8 @@ def _write_items(c, cid, items):
         part = unnamed[k:k + 500]
         named.update(c.execute(f"SELECT key, name FROM products WHERE key IN ({','.join('?' * len(part))})", part).fetchall())
     c.execute("DELETE FROM cart_items WHERE cart_id=?", (cid,))
-    c.executemany("INSERT OR REPLACE INTO cart_items(cart_id, key, qty, name, position, unit_count, unit_grams) VALUES(?,?,?,?,?,?,?)",
-                  [(cid, i["key"], i["qty"], str(i.get("name") or named.get(i["key"]) or "")[:200], n, i.get("unit_count"), i.get("unit_grams"))
+    c.executemany("INSERT OR REPLACE INTO cart_items(cart_id, key, qty, name, position, unit_count, unit_grams, candidate_keys) VALUES(?,?,?,?,?,?,?,?)",
+                  [(cid, i["key"], i["qty"], str(i.get("name") or named.get(i["key"]) or "")[:200], n, i.get("unit_count"), i.get("unit_grams"), json.dumps(i["candidate_keys"]) if i.get("candidate_keys") else None)
                    for n, i in enumerate(items)])
 
 
@@ -2367,6 +2397,8 @@ def get_cart(cid: int):
 def update_cart(cid: int, body: dict = Body(...)):
     c = con()
     _cart(c, cid)
+    if "items" in body:
+        _validate_candidates(c, _items(body["items"], MAX_ITEMS))
     if "name" in body:
         name = body["name"] if isinstance(body["name"], str) else ""
         c.execute("UPDATE carts SET name=? WHERE id=?", (name.strip()[:80] or "Untitled", cid))

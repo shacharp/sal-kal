@@ -277,13 +277,23 @@ def compare(con, items, prefs=None, now_int=None, overrides=None, way=None):
     # prices newer than the indexer's last check haven't been checked (missing setting: every row has been)
     checked_to = int(get_setting(con, "confirmed_through", 0) or 0)
 
-    products = {r["key"]: dict(r) for r in con.execute(f"SELECT * FROM products WHERE key IN ({ph(keys)})", keys)}
+    groups = {i["key"]: list(dict.fromkeys(i["candidate_keys"])) for i in items if i.get("candidate_keys")}
+    all_keys = list(dict.fromkeys(keys + [v for g in groups.values() for v in g]))
+    products = {}
+    for start in range(0, len(all_keys), 500):
+        part = all_keys[start:start+500]
+        products.update({r["key"]: dict(r) for r in con.execute(f"SELECT * FROM products WHERE key IN ({ph(part)})", part)})
+    # Candidate groups are explicitly approved by the shopper, not inferred equivalence.
+    # Chain-specific codes are estimates, not verified manufacturer-barcode prices.
+    group_verified = {k for k, vs in groups.items() if all(comparable(v) for v in vs)
+                      and all(not (products.get(v) or {}).get("is_weighted") for v in vs)}
     unit_estimates = {i["key"] for i in items if i.get("unit_count") and i.get("unit_grams")
                       and (products.get(i["key"]) or {}).get("is_weighted")}
-    compared = [k for k in keys if comparable(k)]
-    cset = set(compared)
+    cset = {k for k in keys if (k in group_verified if k in groups else comparable(k))}
+    compared = list(dict.fromkeys([k for k in keys if k not in groups and k in cset] +
+                                  [v for vs in groups.values() for v in vs if comparable(v)]))
     produce = [k for k in keys if k not in cset]
-    n = len(compared)
+    n = len(cset)
 
     stores = {(r["chain_id"], r["store_id"]): dict(r) for r in con.execute(
         "SELECT chain_id, store_id, name, address, city, store_type, sub_chain, last_price_ts, promo_full_ts FROM stores")}
@@ -322,7 +332,7 @@ def compare(con, items, prefs=None, now_int=None, overrides=None, way=None):
         for r in con.execute(f"SELECT key, name, is_weighted FROM products WHERE key IN ({ph(part)})", part):
             products.setdefault(r[0], {"key": r[0], "name": r[1], "is_weighted": r[2]})
     lookup = list(dict.fromkeys(compared + [k for k in produce if ":" in k] + own_keys
-                                + [a for v in aliases.values() for a in v]))
+                                + [a for v in aliases.values() for a in v] + [v for vs in groups.values() for v in vs]))
 
     # where you are: physical branches within your distance, and per chain the online store that serves you
     home = prefs.get("home") or None
@@ -446,34 +456,10 @@ def compare(con, items, prefs=None, now_int=None, overrides=None, way=None):
             if (sk, key) in new:  # priced after the last full check: within range of its typical price, or not yet
                 return _within(prices[sk][key], (products.get(key) or {}).get("median"))
             return (key, chain, store) not in price_flags
-        for k in keys:
-            q = qty[k]
-            if k not in cset:
-                ok_key = own[k].get(chain)
-                p = prices[sk].get(ok_key) if ok_key else None
-                ok_own = p is not None and trusted(ok_key) and (k not in unit_estimates or (products.get(ok_key) or {}).get("is_weighted"))
-                line = {"key": k, "qty": q, "status": "not_compared", "own": ok_own, "similar": []}
-                if ok_own:
-                    line.update(price=p, full=round(p * q, 2), code=_code(ok_key),
-                                shelf_name=(products.get(ok_key) or {}).get("name"))
-                    if ok_key != k:
-                        line["own_key"] = ok_key
-                else:
-                    sim = sorted((prices[sk][a], a) for a in aliases[k] if a in prices[sk] and trusted(a)
-                                 and (k not in unit_estimates or (products.get(a) or {}).get("is_weighted")))
-                    line["similar"] = [{"key": a, "name": (products.get(a) or {}).get("name"), "price": pr}
-                                       for pr, a in sim[:3]]
-                if k in unit_estimates:
-                    estimate = line.get("price") if line["own"] else (line["similar"][0]["price"] if line["similar"] else None)
-                    if estimate is not None:
-                        line["estimated_cost"] = round(estimate * q, 2)
-                lines.append(line)
-                continue
+        def price_candidate(k, q):
             p = prices[sk].get(k)
             if p is None:
-                missing.append(k)
-                lines.append({"key": k, "qty": q, "status": "missing"})
-                continue
+                return {"key": k, "qty": q, "status": "missing"}
             line = {"key": k, "qty": q, "price": p, "full": round(p * q, 2), "code": _code(k),
                     "shelf_name": shelf_name(k, chain)}
             if (k, chain) in name_flags:
@@ -495,28 +481,91 @@ def compare(con, items, prefs=None, now_int=None, overrides=None, way=None):
                     promo = {**promo, "original_description": (promo.get("original_description") or promo.get("description") or "") + " + " + (overlay.get("original_description") or overlay.get("description") or ""),
                              "credit_eligible": bool(promo.get("credit_eligible") or overlay.get("credit_eligible"))}
                 cost = round(cost, 2)
-                total += cost
-                covered += 1
                 line.update(status="ok", cost=cost, deals_not_counted=not_counted, deals_more=more,
                             possible_stack_saving=possible, stack_candidates=candidates,
                             stack_forbidden=bool(promo and personal.NO_STACK.search(" ".join(str(promo.get(k) or "") for k in ("description", "original_description", "remarks")))),
                             promo={"description": promo.get("original_description", promo.get("description")), "club": bool(promo.get("club_only")),
                                    "credit": bool(promo.get("credit_eligible")), "id": promo.get("promo_id"),
                                    "ends": promo.get("end_ts")} if promo else None)
-            if line["status"] != "ok":
+            return line
+        for k in keys:
+            q = qty[k]
+            if k in groups:
+                options = []
+                found = False
+                for v in groups[k]:
+                    if v not in products:
+                        continue
+                    p = prices[sk].get(v)
+                    if p is None:
+                        continue
+                    found = True
+                    if comparable(v):
+                        line = price_candidate(v, q)
+                        if line["status"] != "ok":
+                            continue
+                    elif trusted(v):
+                        line = {"price": p, "full": round(p*q, 2), "cost": round(p*q, 2), "code": _code(v)}
+                    else:
+                        continue
+                    selected_name = line.get("shelf_name") or products[v].get("name") or v
+                    options.append({**line, "key": k, "selected_key": v, "selected_name": selected_name,
+                                    "shelf_name": selected_name, "qty": q})
+                if not options:
+                    missing.append(k)
+                    lines.append({"key": k, "qty": q, "status": "missing", "candidate_group": True,
+                                  "candidate_reason": "unconfirmed" if found else "no_price"})
+                    continue
+                line = min(options, key=lambda l: (l["cost"], l["selected_key"]))
+                line["candidate_group"] = True
+                if k in group_verified:
+                    covered += 1
+                    total += line["cost"]
+                else:
+                    line.update(status="not_compared", estimated_cost=line.pop("cost"), own=True, similar=[])
+                    # Unverified chain-specific products do not count as confirmed promotions/benefits.
+                    line.pop("promo", None)
+                lines.append(line)
+                continue
+            if k not in cset:
+                ok_key = own[k].get(chain)
+                p = prices[sk].get(ok_key) if ok_key else None
+                ok_own = p is not None and trusted(ok_key) and (k not in unit_estimates or (products.get(ok_key) or {}).get("is_weighted"))
+                line = {"key": k, "qty": q, "status": "not_compared", "own": ok_own, "similar": []}
+                if ok_own:
+                    line.update(price=p, full=round(p * q, 2), code=_code(ok_key),
+                                shelf_name=(products.get(ok_key) or {}).get("name"))
+                    if ok_key != k:
+                        line["own_key"] = ok_key
+                else:
+                    sim = sorted((prices[sk][a], a) for a in aliases[k] if a in prices[sk] and trusted(a)
+                                 and (k not in unit_estimates or (products.get(a) or {}).get("is_weighted")))
+                    line["similar"] = [{"key": a, "name": (products.get(a) or {}).get("name"), "price": pr}
+                                       for pr, a in sim[:3]]
+                if k in unit_estimates:
+                    estimate = line.get("price") if line["own"] else (line["similar"][0]["price"] if line["similar"] else None)
+                    if estimate is not None:
+                        line["estimated_cost"] = round(estimate * q, 2)
+                lines.append(line)
+                continue
+            line = price_candidate(k, q)
+            if line["status"] == "ok":
+                total += line["cost"]
+                covered += 1
+            else:
                 missing.append(k)
             lines.append(line)
         complete = n > 0 and covered == n
         benefit = personal.basket_benefit(total, lines, personal.profile(prefs, chain),
             channel, now_int, complete and not produce)
         benefit["public_credit_benefits"] = credit_sources.for_basket(public_benefits, chain,
-            personal.profile(prefs, chain), lines, products, complete and not produce)
+            personal.profile(prefs, chain), [{**l, "key": l.get("selected_key", l["key"])} for l in lines], products, complete and not produce)
         benefit["possible_product_saving"] = personal.money(sum(l.get("possible_stack_saving", 0) for l in lines))
         confirmed = personal.money(total - benefit["personal_discount"])
         # Only complete estimates are eligible for the separate approximate basket list.
         # Never apply uncertain produce prices to verified benefit thresholds or confirmed totals.
         approximate = (round(confirmed + sum(l.get("estimated_cost", 0) for l in lines), 2)
-                       if unit_estimates and all(l["status"] == "ok" or "estimated_cost" in l for l in lines) else None)
+                       if (unit_estimates or (set(groups)-group_verified)) and all(l["status"] == "ok" or "estimated_cost" in l for l in lines) else None)
         return {"total": confirmed, "estimated_total": approximate, "covered": covered,
                 "missing": missing, "complete": complete, "lines": lines, **benefit}
 
@@ -661,10 +710,11 @@ def compare(con, items, prefs=None, now_int=None, overrides=None, way=None):
     for k in keys:
         p = products.get(k, {})
         # a bare code that isn't a barcode: its items differ per chain, so there's no one range to give
-        mn, mx, cnt = ranges.get(k, (None, None, 0 if k in cset or ":" in k else None))
-        item_info.append({"key": k, "qty": qty[k], "name": p.get("name") or k, "manufacturer": p.get("manufacturer"),
+        mn, mx, cnt = (None, None, None) if k in groups else ranges.get(k, (None, None, 0 if k in cset or ":" in k else None))
+        item_info.append({"key": k, "qty": qty[k], "name": (next((i.get("name") for i in items if i["key"] == k), None) or k) if k in groups else p.get("name") or k, "manufacturer": None if k in groups else p.get("manufacturer"),
                           "is_weighted": bool(p.get("is_weighted")), "scope": "global" if k in cset else "chain",
-                          "compared": k in cset, "min": mn, "max": mx, "stores": cnt})
+                          "compared": k in cset, "min": mn, "max": mx, "stores": cnt,
+                          **({"candidate_group": True, "estimated_group": k not in group_verified} if k in groups else {})})
     data_ts = max((stores[sk]["last_price_ts"] or 0 for sk in fresh), default=0)
     # every branch you'd walk into, each priced for the whole cart, in the same order as the chains
     every = sorted((e for g in by_chain.values() for e in g["store"] if not n or e["covered"]), key=order)
@@ -679,7 +729,7 @@ def compare(con, items, prefs=None, now_int=None, overrides=None, way=None):
     plans = None
     split_unavailable = not delivery_mode and any(personal.profile(prefs, e["chain_id"]).get("rules") and personal.profile(prefs, e["chain_id"]).get("credit") for e in every)
     if way is not None:
-        plans = [] if delivery_mode or split_unavailable else commute.plans(
+        plans = [] if delivery_mode or split_unavailable or groups else commute.plans(
             [{**e, "chain": chain_name(e["chain_id"], names.get(e["chain_id"]))} for e in every], compared)
     seen_area, no_area_kept = set(), []
     for a in sorted(no_area, key=lambda a: a["chain"]):
@@ -709,5 +759,10 @@ def _slim(e):
 
 # ---------------------------------------------------------------- carts
 def cart_items(con, cart_id):
-    return [{k: v for k, v in dict(r).items() if k not in ("unit_count", "unit_grams") or v is not None}
-            for r in con.execute("SELECT key, qty, name, unit_count, unit_grams FROM cart_items WHERE cart_id=? ORDER BY position, rowid", (cart_id,))]
+    out = []
+    for r in con.execute("SELECT key, qty, name, unit_count, unit_grams, candidate_keys FROM cart_items WHERE cart_id=? ORDER BY position, rowid", (cart_id,)):
+        item = {k: v for k, v in dict(r).items() if v is not None}
+        if "candidate_keys" in item:
+            item["candidate_keys"] = json.loads(item["candidate_keys"])
+        out.append(item)
+    return out

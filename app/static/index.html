@@ -158,6 +158,7 @@
     <button class="icon" type="button" data-cart="dup"data-i18n-aria="Duplicate this cart" data-i18n-title="Duplicate this cart"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="9" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M13 4.5H6A1.5 1.5 0 0 0 4.5 6v7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
     <button class="icon" type="button" data-cart="del" data-i18n-aria="Delete this cart" data-i18n-title="Delete this cart"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M8 6V4.5h4V6M6 6l.7 9.5h6.6L14 6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   </div>
+  <div class="import-entry" id="import-entry" hidden><button class="ghost" type="button" id="import-open">ייבוא רשימת קניות</button></div>
   <p class="lc-sum" id="lc-sum"></p>
   <ol class="items" id="drawer-items"></ol>
   <div class="empty-basket" id="drawer-empty">
@@ -288,6 +289,40 @@
   </div>
 </dialog>
 
+<dialog id="shopping-import" class="sheet wide">
+  <div class="sheet-inner" dir="rtl">
+    <header class="sheet-head"><h2>ייבוא רשימת קניות</h2><button class="ghost" type="button" id="import-close">סגור</button></header>
+    <p class="sheet-note">הדבק את הפריטים שברצונך לקנות בלבד (למשל מ־Google Docs). כותרות קטגוריות אינן מוצרים. אין זיהוי אוטומטי של Backlog; ניתן לבטל סימון של כל שורה.</p>
+    <div id="import-input">
+      <label for="import-text">טקסט הרשימה</label>
+      <textarea id="import-text" rows="9" maxlength="60000" placeholder="@@@פירות וירקות@@@&#10;בצל לבן ×3&#10;קמח לבן לא תופח x2"></textarea>
+      <button class="primary" type="button" id="import-parse">פענח וחפש מוצרים</button>
+    </div>
+    <div id="import-review" hidden>
+      <p class="sheet-note">בדוק את הפענוח ואת הכמות מול הטקסט המקורי. מוצר מדויק: בחר ברקוד אחד. דרישה כללית או חלופות: סמן מוצרים מתאימים ואשר שהם עומדים בדרישה ובאותו גודל אריזה או יחידת מידה. בכל סניף ייבחר מוצר אחד מהקבוצה. תוצאות החיפוש הן הצעות בלבד; ניתן לשנות חיפוש או לחפש לפי ברקוד.</p>
+      <div class="import-actions"><button class="ghost" type="button" id="import-back">חזור לטקסט</button><button class="ghost" type="button" id="import-add">+ שורה ידנית</button><button class="ghost" type="button" id="import-uncheck">בטל סימון הכול</button></div>
+      <p id="import-summary" role="status"></p>
+      <div id="import-rows"></div>
+      <div class="import-options">
+        <label><input type="checkbox" id="import-replace"> החלף את תוכן הסל הנוכחי במקום להוסיף אליו</label>
+        <label><input type="checkbox" id="import-merge"> אשר חיבור כמויות של אותו מוצר (כולל מוצרים שכבר בסל)</label>
+        <label><input type="checkbox" id="import-remember"> זכור במכשיר זה את הטקסט של השורות שאישרתי ואת המוצרים שאישרתי (לא את הרשימה המלאה)</label>
+        <button class="ghost" type="button" id="import-forget">מחק התאמות שמורות</button>
+      </div>
+      <p class="sheet-note">רק שורות מסומנות ומותאמות ייכנסו לסל. שורות שלא נבחרו לא ייכללו במחיר. הפענוח והחיפוש מקומיים.</p>
+      <section id="import-blockers" aria-label="בדיקת מוכנות לייבוא">
+        <p id="import-ready" role="status" tabindex="-1"></p>
+        <details id="import-blocker-details" hidden><summary id="import-blocker-title">פריטים שדורשים טיפול</summary><ul id="import-blocker-list"></ul></details>
+        <div class="import-actions">
+          <button class="ghost" type="button" id="import-jump" hidden>עבור לפריט הראשון שדורש טיפול</button>
+          <button class="ghost" type="button" id="import-skip-blocked" hidden>הוצא פריטים לא תקינים מהייבוא</button>
+        </div>
+      </section>
+      <button class="primary" type="button" id="import-commit">אשר והוסף לסל</button>
+    </div>
+    <p id="import-message" role="alert"></p>
+  </div>
+</dialog>
 <dialog id="local-watch" class="sheet wide">
   <div class="sheet-inner" dir="rtl">
     <header class="sheet-head"><h2>מעקב מחירים אישי</h2><button class="ghost" type="button" id="watch-close">סגור</button></header>
@@ -318,6 +353,8 @@
 <script src="/static/personal.js"></script>
 <script src="/static/local-watch.js"></script>
 <script src="/static/account.js"></script>
+<script src="/static/shopping-import-parser.js"></script>
+<script src="/static/shopping-import.js"></script>
 <script src="/static/pwa.js"></script>
 </body>
 </html>

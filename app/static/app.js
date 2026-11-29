@@ -43,7 +43,7 @@ async function api(path, opts = {}) {
       });
     } catch (e) { Usage.apiFail(path, 0); e.noAnswer = true; throw e; }  // offline, the server down, or the page being left
     if (r.status === 401 && !opts.noAuth) { signedOut(); throw new Error('signed out'); }
-    if (!r.ok) { Usage.apiFail(path, r.status); throw new Error(`${r.status} ${path}`); }
+    if (!r.ok) { Usage.apiFail(path, r.status); const e=new Error(`${r.status} ${path}`);if(r.status===422){try{const body=await r.json();if(typeof body.detail==='string')e.detail=body.detail;}catch{}}throw e; }
     return await r.json();
   } finally { done?.(); }
 }
@@ -178,8 +178,10 @@ const pinned = () => { const ch = S.result?.chains || []; return ch.find(c => St
 const lineAt = (c, key) => c ? view(c)?.lines.find(l => l.key === key) : null;
 const wide = () => matchMedia('(min-width: 1100px)').matches;
 
+const groupMissing = l => l?.candidate_reason==='unconfirmed'?'יש מחיר לחלופה, אך הוא לא עבר אימות':'אין נתוני מחיר עדכניים לחלופות שאישרת בסניף';
 function itemNote(it, c, l) {
   const m = S.meta[it.key] || {}, kg = m.is_weighted;
+  if(it.candidate_keys){const status=l?.selected_name?` · נבחר: ${esc(l.selected_name)}`:l?.status==='missing'?' · '+groupMissing(l):'';return `${it.candidate_keys.length} חלופות מאושרות${status}`;}
   if (!l) return metaHTML(it);
   const each = p => ProduceQty.inUnits(it) ? `${esc(cartQtyText(it, kg))} × ${money(p)}${perKg()}` : it.qty !== 1 ? `${fmtQty(it.qty, kg)} × ${money(p)}` : money(p) + (kg ? perKg() : '');
   if (l.status === 'missing') return `<span class="warn">${t('Not at {chain}', { chain: esc(cn(c.name)) })}</span>`;
@@ -193,6 +195,7 @@ function itemNote(it, c, l) {
     + (l.deals_not_counted?.length ? ` · <span class="unc" title="${esc(l.deals_not_counted.join(' · '))}">${t('Deal not counted')}</span>` : '');
 }
 function itemPrice(it, l) {
+  if(l?.candidate_group&&Number.isFinite(l.estimated_cost))return estimateMoney(l.estimated_cost);
   if (!l) return S.comparing && !S.result ? '<span class="sk-price" aria-hidden="true"></span>' : '';
   if (l.status === 'ok') return (l.promo ? dealTip(l) : '') + (ProduceQty.inUnits(it) ? estimateMoney(l.cost) : money(l.cost));
   if (l.status === 'unconfirmed') return money(l.full ?? l.price * it.qty);
@@ -223,7 +226,7 @@ function renderBasket() {
   $('#drawer-items').innerHTML = items.map((it, i) => {
     const m = S.meta[it.key] || {}, units = ProduceQty.inUnits(it), kg = m.is_weighted || units, l = lineAt(c, it.key), last = units ? it.unit_count <= 1 : it.qty <= (kg ? 0.1 : 1);
     return `<li class="item${kg ? ' weighted-item' : ''}${it.key === S.lastAdded ? ' added' : ''}${itemClass(l)}" data-i="${i}">
-      <span class="lc-thumb">${PH}${photo(m)}</span>
+      <span class="lc-thumb">${PH}${it.candidate_keys?'':photo(m)}</span>
       <span class="item-name" dir="auto">${esc(it.name || m.name || it.key)}</span>
       <span class="item-meta">${units ? `<span class="weight-estimate">≈ ${fmtQty(it.qty, true)}</span> ` : ''}${itemNote(it, c, l)} ${weightControls(it, kg)}</span>
       <span class="stepper">
@@ -350,9 +353,21 @@ async function persist() {
       local.set('cart', c.id);
     }
     loadCarts();  // keep the cart tabs' names and counts current
-  } catch (e) { if (e.message !== 'signed out') toast(t("Couldn't save the cart"), null, null, 'error'); }
+  } catch (e) { if (e.message !== 'signed out') toast(e.detail||t("Couldn't save the cart"), null, null, 'error'); }
 }
-const save = debounce(() => { saving = saving.then(persist); }, 400);
+// Flush the pending debounce before an importer writes a whole basket atomically.
+let cartSaveTimer = null;
+function flushCartSave() {
+  if (cartSaveTimer !== null) {
+    clearTimeout(cartSaveTimer); cartSaveTimer = null;
+    saving = saving.then(persist);
+  }
+  return saving;
+}
+function save() {
+  clearTimeout(cartSaveTimer);
+  cartSaveTimer = setTimeout(flushCartSave, 400);
+}
 
 function changed() {
   renderBasket(); save(); compareSoon();
@@ -484,6 +499,7 @@ document.querySelector('.cart-edit').addEventListener('click', async e => {
 // ---------------------------------------------------------------- search
 // ---------------------------------------------------------------- cart actions
 function addToCart(h, qty = 1, quiet = false, from = null) {
+  if(S.cart.items.some(i=>i.candidate_keys?.includes(h.key)))return toast('מוצר זה כבר נמצא בקבוצת חלופות בסל. שנה את הכמות בשורת הדרישה או הסר אותה לפני הוספה נפרדת.',null,null,'warn');
   const kg = !!h.is_weighted, fresh = !S.cart.items.length && !S.cart.id;
   haptic('success');
   Usage.add(h.key, qty);
@@ -1962,7 +1978,7 @@ async function compareNow() {
     loadTrend();
     if (document.body.dataset.view === 'basket') compared(r);
   } catch (e) {
-    const say = () => { if (my === compareSeq) toast(t("Couldn't compare prices — is the server up?"), null, null, 'error'); };
+    const say = () => { if (my === compareSeq) toast(e.detail||t("Couldn't compare prices — is the server up?"), null, null, 'error'); };
     // no answer while the page was being left (a link, the app switcher): no error; compared again once it's back
     if (my === compareSeq && e.message !== 'signed out') e.noAnswer ? Usage.stayed(say, () => { if (my === compareSeq) compareSoon(); }) : say();
   }
@@ -2093,11 +2109,11 @@ function lineRow(l) {
   const it = S.cart.items.find(i => i.key === l.key), m = S.meta[l.key] || {}, kg = m.is_weighted;
   const name = `<span dir="auto">${esc(it?.name || m.name || l.key)}</span>`, qty = it?.qty ?? l.qty ?? 1;
   if (l.status === 'missing')
-    return `<tr class="missing"><td class="l-name">${name}<small>${t('Not sold here')}</small></td><td class="l-cost">${t('Missing')}</td></tr>`;
+    return `<tr class="missing"><td class="l-name">${name}<small>${l.candidate_group?groupMissing(l):t('Not sold here')}</small></td><td class="l-cost">${t('Missing')}</td></tr>`;
   if (l.status === 'unconfirmed')
     return `<tr class="unconfirmed"><td class="l-name">${name}<small>${unconfText(l)} · ${t('Not counted')}</small>${l.code ? `<small>${shelfLine({ code: l.code })}</small>` : ''}</td>
       <td class="l-cost">${money(l.full ?? l.price * qty)}</td></tr>`;
-  const shelf = shelfLine(l);
+  const shelf = l.selected_name?`נבחר: ${bdi(l.selected_name)} · ${shelfLine(l)}`:shelfLine(l);
   const chips = (l.promo ? ` <span class="chip promo" dir="auto">${esc(l.promo.description || t('Promotion'))}</span>`
       + (l.promo.club ? ` <span class="chip">${t('Club')}</span>` : '') + (l.promo.credit ? ' <span class="chip">אשראי</span>' : '') : '')
     + (l.deals_more?.length ? ' ' + dealsMore(l) : '') + (l.deals_not_counted?.length ? ' ' + notCounted(l) : '');
@@ -2108,6 +2124,7 @@ function lineRow(l) {
 function ncRow(l) {
   const it = S.cart.items.find(i => i.key === l.key), m = S.meta[l.key] || {}, kg = m.is_weighted, u = kg ? perKg() : '';
   const name = `<span dir="auto">${esc(it?.name || m.name || l.key)}</span>`, qty = it?.qty ?? l.qty ?? 1;
+  if(l.candidate_group&&Number.isFinite(l.estimated_cost))return `<tr><td class="l-name">${name}<small>נבחר: ${bdi(l.selected_name)} · אומדן</small></td><td class="l-cost">${estimateMoney(l.estimated_cost)}</td></tr>`;
   if (l.own && l.price != null)
     return `<tr><td class="l-name">${name}<small>${esc(it ? cartQtyText(it, kg) : fmtQty(qty, kg))} × ${money(l.price)}${l.shelf_name ? ` · ${bdi(l.shelf_name)}` : ''}</small></td>
       <td class="l-cost">${it && ProduceQty.inUnits(it) ? estimateMoney(l.price * qty) : money(l.price * qty)}</td></tr>`;
@@ -2223,9 +2240,9 @@ function groupHTML(list, hero, open, label) {
 }
 
 function estimatedBasketHTML(r) {
-  if (!S.cart.items.some(ProduceQty.inUnits) || delivery()) return '';
+  if (!(S.cart.items.some(ProduceQty.inUnits)||r.items?.some(i=>i.estimated_group)) || delivery()) return '';
   const branches = (r.branches || []).filter(b => Number.isFinite(b.estimated_total)).sort((a,b) => a.estimated_total - b.estimated_total);
-  const heading = `<h3>${t('Estimated whole basket')}</h3><p class="note">${t('Approximate weights and similar produce; confirmed ranking is unchanged.')}</p>`;
+  const heading = `<h3>${t('Estimated whole basket')}</h3><p class="note">${t('Approximate weights and similar produce; confirmed ranking is unchanged.')}${S.cart.items.some(i=>i.candidate_keys)?' · בחירה מתוך החלופות שאישרת; לא אופטימיזציה כוללת של כל המבצעים.':''}</p>`;
   if (!branches.length) return `<section class="estimate-basket">${heading}<p>${t('No branch has an estimate for every item.')}</p></section>`;
   return `<section class="estimate-basket">${heading}<ol>${branches.slice(0, 10).map(b => `<li><span>${esc(cn(b.chain))} · ${bdi(storeName(b))}</span><strong>${estimateMoney(b.estimated_total)}</strong></li>`).join('')}</ol></section>`;
 }
@@ -2290,6 +2307,7 @@ S.trend = null;
 let trendSeq = 0;
 const fullChains = () => nCompared() ? (S.result?.chains || []).filter(full).slice(0, 4) : [];
 async function loadTrend() {
+  if(S.cart.items.some(i=>i.candidate_keys)){trendSeq++;S.trend=null;renderTrend();return;}
   const ids = [...new Set([...fullChains(), ...sbsCols()].map(c => String(c.chain_id)))];
   if (!S.cart.items.length || !ids.length) { S.trend = null; renderTrend(); return; }
   const my = ++trendSeq;
@@ -2469,7 +2487,8 @@ function renderSbs() {
     const differ = have.length > 1 && Math.max(...have) - lo > 0.005;
     if (!produce) { if (lo == null) everywhere = false; else split += lo; }
     return `<tr${produce ? ' class="unconfirmed"' : ''}><th scope="row"><div class="sb-prod"><span class="sb-thumb">${PH}${photo(m)}</span><span class="sb-name" dir="auto">${esc(it.name || m.name || it.key)}</span><small>${esc(cartQtyText(it, m.is_weighted))}${m.is_weighted ? '' : ' ×'}${produce ? ` · ${t('Not compared')}` : ''}</small></div></th>${ls.map((l, j) => {
-      if (!l || l.status === 'missing') return `<td class="n miss">—<small>${t('not sold here')}</small></td>`;
+      if (!l || l.status === 'missing') return `<td class="n miss">—<small>${l?.candidate_group?groupMissing(l):t('not sold here')}</small></td>`;
+      if(l.candidate_group&&Number.isFinite(l.estimated_cost))return `<td class="n unc">${estimateMoney(l.estimated_cost)}<small>${bdi(l.selected_name)} · אומדן</small></td>`;
       if (l.status === 'not_compared') {
         const p = ncPick(l);
         return p ? `<td class="n unc">${ProduceQty.inUnits(it) ? estimateMoney(p.price * it.qty) : money(p.price * it.qty)}<small>${l.own ? '' : t('Similar') + ' · '}${bdi(p.name || '')}</small></td>` : `<td class="n miss">—<small>${t('not sold here')}</small></td>`;
@@ -2477,7 +2496,7 @@ function renderSbs() {
       if (l.status === 'unconfirmed') return `<td class="n unc">${money(l.full ?? l.price * it.qty)}<small>${unconfText(l)} · ${t('Not counted')}</small></td>`;
       const best = differ && l.cost - lo < 0.005;
       if (best) wins[j]++;
-      return `<td class="n${best ? ' best' : ''}">${ProduceQty.inUnits(it) ? estimateMoney(l.cost) : money(l.cost)}${moveTag(cols[j], l)}${l.promo ? `<small class="promo" dir="auto">${esc(l.promo.description || t('deal'))}</small>` : ''}${l.deals_more?.length ? `<small class="more">${l.deals_more.map(dealMoreText).join(' · ')}</small>` : ''}${l.deals_not_counted?.length ? `<small title="${esc(l.deals_not_counted.join(' · '))}">${t('Deal not counted')}</small>` : ''}</td>`;
+      return `<td class="n${best ? ' best' : ''}">${ProduceQty.inUnits(it) ? estimateMoney(l.cost) : money(l.cost)}${l.selected_name?`<small>נבחר: ${bdi(l.selected_name)}</small>`:''}${moveTag(cols[j], l)}${l.promo ? `<small class="promo" dir="auto">${esc(l.promo.description || t('deal'))}</small>` : ''}${l.deals_more?.length ? `<small class="more">${l.deals_more.map(dealMoreText).join(' · ')}</small>` : ''}${l.deals_not_counted?.length ? `<small title="${esc(l.deals_not_counted.join(' · '))}">${t('Deal not counted')}</small>` : ''}</td>`;
     }).join('')}</tr>`;
   }).join('');
   const doneCols = cols.filter(full), low = doneCols.length ? Math.min(...doneCols.map(paid)) : null;
@@ -2489,7 +2508,7 @@ function renderSbs() {
       <tr class="total"><th scope="row">${t('Whole cart')}</th>${cols.map(c => { const v = view(c);
         return `<td class="n${full(c) && paid(c) - low < 0.005 ? ' best' : ''}">${money(paid(c))}${full(c) ? '' : `<small>${t('{a} of {n}', { a: v.covered, n })}</small>`}</td>`; }).join('')}</tr></tfoot></table>`;
   const one = doneCols.length ? doneCols.reduce((a, b) => paid(a) <= paid(b) ? a : b) : null, save = one ? paid(one) - split : 0;
-  $('#sbs-split').innerHTML = !delivery() && one && everywhere && save >= 1
+  $('#sbs-split').innerHTML = !items.some(i=>i.candidate_keys) && !delivery() && one && everywhere && save >= 1
     ? t('Buying each product where it’s cheapest among these stores comes to {total} — {save} less than all of it at {chain}, if the extra stop is worth it to you.', { total: `<strong>${money(split)}</strong>`, save: money(save), chain: esc(cn(one.name)) })
     : '';
   fillDrive($('#sbs-table'));
