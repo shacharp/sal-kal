@@ -6,6 +6,9 @@
   const mb = n => n == null ? '—' : `${(n / 1e6).toLocaleString(undefined,{maximumFractionDigits:1,minimumFractionDigits:1})} MB`;
   const bar = el('aside','sal-local-control'); bar.setAttribute('aria-label','Sal-Kal local controls');
   const line = el('div','sal-local-line');
+  line.tabIndex=0; line.setAttribute('role','group');
+  line.setAttribute('aria-label',t('סטטוס ועדכון — רחף או העבר מיקוד כדי לראות פירוט','Status and update — hover or focus to see details'));
+  const extra = el('div','sal-local-extra');
   const status = el('strong','sal-local-status','IDLE'); status.setAttribute('role','status');
   const update = el('button','sal-local-update'); update.type='button';
   const exit = el('button','sal-local-exit'); exit.type='button';
@@ -18,7 +21,9 @@
   const activity=el('div','sal-local-activity');
   const outcome=el('div','sal-local-result'); const missingDetail=el('details','sal-local-missing');
   const missingSummary=el('summary'); const missingRows=el('div','sal-local-rows'); missingDetail.append(missingSummary,missingRows);
-  line.append(status,update,exit,size); bar.append(line,activity,path,downloads,last,outcome,missingDetail,detail); document.body.append(bar);
+  line.append(status,update,exit,size);
+  extra.append(activity,path,downloads,last,outcome,missingDetail,detail);
+  bar.append(line,extra); document.body.append(bar);
   document.body.classList.add('sal-local-present');
   let pending=false, closing=false, active=false, seen=false, requestInFlight=false, previousFinished=0, wasActive=false;
   const step = {queued:['ממתין','Queued'],browser:['התקנת רכיב הורדה','Browser'],stores:['סניפים','Stores'],map:['מיקומים','Locations'],prices:['מחירים ומבצעים','Prices and offers'],index:['בניית קטלוג','Indexing'],deals:['מבצעים','Deals'],benefits:['הטבות אשראי','Credit benefits'],storage:['ניקוי אחסון','Storage cleanup']};
@@ -105,7 +110,13 @@
   });
   update.textContent=t('עדכן','Update');exit.textContent=t('יציאה','Exit'); update.disabled=exit.disabled=true;
   if(typeof ResizeObserver!=='undefined') {
-    new ResizeObserver(()=>document.body.style.setProperty('--sal-local-control-height',`${Math.ceil(bar.getBoundingClientRect().height)+16}px`)).observe(bar);
+    // Reserve only the compact row, never the expanded overlay.
+    new ResizeObserver(()=>{
+      const style=getComputedStyle(bar);
+      const chrome=['paddingTop','paddingBottom','borderTopWidth','borderBottomWidth']
+        .reduce((sum,key)=>sum+(parseFloat(style[key])||0),0);
+      document.body.style.setProperty('--sal-local-control-height',`${Math.ceil(line.getBoundingClientRect().height+chrome)+16}px`);
+    }).observe(line);
   }
   tick(); setInterval(tick,3000);
 })();

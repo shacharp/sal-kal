@@ -1,6 +1,12 @@
-.sal-local-present { padding-bottom: var(--sal-local-control-height,180px) !important; }
-.sal-local-control { position:fixed; inset-inline:0; bottom:0; z-index:64; padding:7px 14px; background:var(--surface,#fff); color:var(--ink,#202721); border-top:1px solid var(--line,#bfc7c0); font:13px/1.45 system-ui,sans-serif; box-shadow:0 -3px 12px #0001; }
-.sal-local-line { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.sal-local-present { padding-bottom: var(--sal-local-control-height,64px) !important; }
+.sal-local-control { position:fixed; inset-inline:0; bottom:0; z-index:64; display:flex; flex-direction:column; padding:7px 14px; background:var(--surface,#fff); color:var(--ink,#202721); border-top:1px solid var(--line,#bfc7c0); font:13px/1.45 system-ui,sans-serif; box-shadow:0 -3px 12px #0001; }
+.sal-local-line { display:flex; flex-wrap:wrap; align-items:center; gap:8px; flex:none; overflow-wrap:anywhere; }
+/* Keep the compact line at the bottom while details overlay the page above it. */
+.sal-local-extra { display:none; order:-1; max-height:50vh; overflow:auto; overscroll-behavior:contain; min-height:0; margin-bottom:6px; padding-bottom:6px; border-bottom:1px solid var(--line,#bfc7c0); }
+.sal-local-control:hover .sal-local-extra,
+.sal-local-control:has(:focus-visible) .sal-local-extra { display:block; }
+.sal-local-extra .sal-local-rows { max-height:none; overflow:visible; }
+.sal-local-line:focus-visible { outline:2px solid var(--focus,#2f6fed); outline-offset:2px; }
 .sal-local-control button,.local-map-button { font:inherit; cursor:pointer; border:1px solid #6d8577; border-radius:6px; padding:4px 12px; color:var(--ink,#202721); background:var(--surface,#fff); }
 .sal-local-control button:disabled { opacity:.5; cursor:default; }
 .sal-local-control .sal-local-update { background:#176c4c; color:white; }
@@ -13,7 +19,7 @@
 .sal-local-file code { overflow-wrap:anywhere; font-size:11px; }
 .sal-local-file span { white-space:nowrap; }
 .local-map-button { position:relative; z-index:1; margin:12px; }
-@media(max-width:700px){.sal-local-present{padding-bottom:var(--sal-local-control-height,245px)!important}.sal-local-control{font-size:12px}.sal-local-size{flex-basis:100%}}
+@media(max-width:700px){.sal-local-present{padding-bottom:var(--sal-local-control-height,96px)!important}.sal-local-control{font-size:12px}.sal-local-size{flex-basis:100%}}
 
 .sal-local-downloads { overflow-wrap:anywhere; }
 .sal-local-downloads code { font-size:11px; unicode-bidi:isolate; }
