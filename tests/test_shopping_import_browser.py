@@ -30,6 +30,7 @@ with sync_playwright() as p:
         calls.push({path,opts});
         if(path.startsWith('/api/search?')) {
           const q=new URL(path,'http://localhost').searchParams.get('q');
+          if(q.includes('חסה'))return [{key:'7296073413233',name:'חסה עגולה',quantity:'200',unit:'גרם',is_weighted:0}];
           if(q.includes('בצל'))return [{key:'123:45',code:'45',name:'בצל לבן',is_weighted:1}];
           if(q.includes('קמח'))return [{key:'11111111',name:'קמח לבן סוגת 1 קג',is_weighted:0},{key:'22222222',name:'קמח לבן רמי 1 קג',is_weighted:0},{key:'123:45',name:'קמח במשקל',is_weighted:1}];
           if(q.includes('חמאה')||q==='12345678')return [{key:'12345678',code:'12345678',name:'חמאה 200 גרם',is_weighted:0}];
@@ -66,7 +67,7 @@ with sync_playwright() as p:
     rows.nth(0).locator('[data-import-action=toggle]').click()
     rows.nth(0).locator('[data-field=grams]').fill('0')
     assert '2 דורשים טיפול' in page.locator('#import-ready').inner_text()
-    assert rows.nth(0).locator('.import-needs-fix').is_visible()
+    assert rows.nth(0).locator('.import-validation-state.import-needs-fix').is_visible()
     assert 'משקל ליחידה' in page.locator('#import-blocker-list').text_content()
     assert 'לא נמצאו מוצרים' in page.locator('#import-blocker-list').text_content()
     assert page.evaluate('S.cart.items.length') == 0
@@ -162,6 +163,69 @@ with sync_playwright() as p:
     page.wait_for_function("document.querySelector('.import-status').textContent.includes('לא נמצאו הצעות נוספות')")
     assert row.locator('[data-field=candidate][value=\"11111111\"]').is_checked()
     assert page.locator('#import-commit').is_enabled()
+    # A sole result is preselected but never remembered or imported until approved.
+    page.locator('#import-close').click()
+    page.evaluate('S.cart.items=[];mem.clear()')
+    def start_import(raw):
+        page.locator('#import-open').click()
+        page.locator('#import-text').fill(raw)
+        page.locator('#import-parse').click()
+        page.wait_for_function("!document.querySelector('.import-status').textContent.includes('מחפש בקטלוג') && !document.querySelector('.import-validation-state').textContent.includes('מחפש')")
+    start_import('חסה עגולה x1')
+    row=page.locator('.import-row').first
+    row.locator('[data-import-action=toggle]').click()
+    assert row.locator('[data-field=candidate]').is_checked()
+    assert not row.locator('[data-field=equivalent]').is_visible()
+    assert page.locator('#import-commit').is_disabled()
+    assert row.locator('[data-import-action=next]').is_enabled()
+    assert 'הצעה יחידה' in row.locator('.import-validation').inner_text()
+    assert page.locator('#import-remember').is_visible()
+    assert page.evaluate("!mem.has('sal-shopping-import-matches-v1')")
+    row.locator('[data-field=candidate]').uncheck()
+    assert row.locator('[data-field=equivalent]').is_disabled()
+    assert row.locator('[data-import-action=next]').is_disabled()
+    assert 'סמן לפחות מוצר' in row.locator('.import-validation').inner_text()
+    row.locator('[data-field=candidate]').check()
+    assert row.locator('[data-import-action=next]').is_enabled()
+    row.locator('[data-import-action=next]').click()
+    assert 'נשמר לייבואים הבאים' in row.locator('.import-compact-summary').inner_text()
+    assert page.evaluate('S.cart.items.length')==0
+    page.locator('#import-close').click()
+    start_import('חסה עגולה x3')
+    assert row.locator('[data-field=candidate]').is_checked()
+    assert row.locator('[data-field=amount]').input_value()=='3'
+    assert page.locator('#import-commit').is_enabled()
+    page.locator('#import-close').click()
+    # Confirm multiple alternatives, then edit the remembered set without saving the cart.
+    start_import('קמח לבן x2')
+    row.locator('[data-import-action=toggle]').click()
+    row.locator('[data-field=candidate][value="11111111"]').check()
+    row.locator('[data-field=candidate][value="22222222"]').check()
+    row.locator('[data-field=equivalent]').check()
+    row.locator('[data-import-action=next]').click()
+    page.locator('#import-close').click()
+    start_import('קמח לבן x5')
+    assert row.locator('[data-field=candidate][value="22222222"]').is_checked()
+    assert page.locator('#import-commit').is_enabled()
+    row.locator('[data-import-action=toggle]').click()
+    row.locator('[data-field=candidate][value="22222222"]').uncheck()
+    row.locator('[data-import-action=next]').click()
+    page.locator('#import-close').click()
+    start_import('קמח לבן x1')
+    assert row.locator('[data-field=candidate][value="11111111"]').is_checked()
+    assert not row.locator('[data-field=candidate][value="22222222"]').is_checked()
+    page.locator('#import-close').click()
+    # Opt out before approval; reopening does not treat it as a remembered match.
+    start_import('חמאה 200ג x2')
+    page.locator('#import-remember').uncheck()
+    row.locator('[data-import-action=toggle]').click()
+    row.locator('[data-import-action=next]').click()
+    assert 'הנוכחי בלבד' in page.locator('#import-message').inner_text()
+    page.locator('#import-close').click()
+    start_import('חמאה 200ג x3')
+    assert page.locator('#import-commit').is_disabled()
+    assert 'הצעה יחידה' in row.locator('.import-validation-state').inner_text()
+    assert page.evaluate('S.cart.items.length')==0
     assert not errors, errors
     assert page.evaluate("calls.every(c=>c.path.startsWith('/api/search?')||c.path==='/api/carts/1')")
     browser.close()

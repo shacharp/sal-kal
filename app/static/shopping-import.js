@@ -25,10 +25,22 @@
     const matches=m.filter(([k])=>signature({raw:k})===signature(r)).map(([,v])=>v);
     return matches.length&&matches.every(v=>JSON.stringify(v)===JSON.stringify(matches[0]))?matches[0]:null;
   };
+  function rememberRow(r){
+    if(!$('#import-remember').checked||!r.enabled||!r.hit)return false;
+    const k=signature(r);if(!k)return false;
+    const memory=new Map(readMemory());
+    for(const old of [...memory.keys()])if(signature({raw:old})===k)memory.delete(old);
+    memory.set(k,r.matchMode==='group'?r.candidates.map(h=>h.key):r.hit.key);
+    try{local.set(MEM,JSON.stringify([...memory].slice(-200)));}
+    catch{return false;}
+    const saved=readMemory().find(([key])=>key===k);
+    return !!saved&&JSON.stringify(saved[1])===JSON.stringify(memory.get(k));
+  }
+  const APPROVAL='נמצאה הצעה יחידה — בדוק אותה ולחץ סיים כדי לאשר';
   const get=id=>rows.find(r=>r.id===id);
   // Only propose a mode for a short list of clear common requests; no guessed brand substitution.
   const recommended=r=>r.queries?.length>1||/^(?:קמח(?: חיטה)? לבן|שמן קנולה|בצל לבן|בצל סגול|פלפל אדום|מלפפון|מלפפונים|עגבנייה|עגבניות|גזר|בטטה|חסה עגולה)(?:$|\s)/u.test(r.query||'');
-  const init=r=>({...r,id:++nextId,hits:[],hit:null,matchMode:recommended(r)?'group':'single',candidates:[],equivalent:false,mode:'units',amount:r.qty,grams:'',seq:0,filter:'',pending:!!(r.enabled&&r.query),missing:[],status:'טרם חופש'});
+  const init=r=>({...r,id:++nextId,hits:[],hit:null,matchMode:recommended(r)?'group':'single',candidates:[],equivalent:false,mode:'units',amount:r.qty,grams:'',seq:0,filter:'',pending:!!(r.enabled&&r.query),missing:[],suggested:false,rememberedNow:false,status:'טרם חופש'});
   const measurement=r=>[r.measure?`${r.measure.value} ${ {g:'גרם',kg:'ק״ג',l:'ליטר',ml:'מ״ל'}[r.measure.unit]}`:'',r.packCount?`מארז ${r.packCount} יח׳`:''].filter(Boolean).join(' · ');
   function desc(h) {
     const size=[h.quantity,h.unit].filter(v=>v!=null&&v!==''&&v!=='0').join(' ');
@@ -72,6 +84,7 @@
         if(!prev)seen.set(k,{it,r});
       }
     }
+    for(const r of active)if(r.suggested&&!bad.has(r.id))bad.set(r.id,APPROVAL);
     return bad;
   }
   const blockers=()=>{const bad=reviewProblems();return rows.filter(r=>bad.has(r.id)).map(r=>({r,reason:bad.get(r.id)}));};
@@ -86,7 +99,7 @@
   }
   function jump(id){
     activate(id,false);const el=list.querySelector(`[data-import-id="${id}"]`);if(!el)return;
-    const r=get(id), target=el.querySelector(r.matchMode==='group'&&!r.candidates.length?(r.hits.length?'[data-field=candidate]':'[data-field=query]'):r.matchMode==='group'&&new Set(r.candidates.map(h=>!!h.is_weighted)).size>1?'[data-field=candidate]':r.matchMode==='group'&&!r.equivalent?'[data-field=equivalent]':!r.hit?(r.hits.length?'[data-field=hit]':'[data-field=query]'):r.mode==='units'&&!(Number(r.grams)>=10)?'[data-field=grams]':'[data-field=amount]');
+    const r=get(id), target=el.querySelector(r.suggested&&!problem(r)?'[data-import-action=next]':r.matchMode==='group'&&!r.candidates.length?(r.hits.length?'[data-field=candidate]':'[data-field=query]'):r.matchMode==='group'&&new Set(r.candidates.map(h=>!!h.is_weighted)).size>1?'[data-field=candidate]':r.matchMode==='group'&&!r.equivalent?'[data-field=equivalent]':!r.hit?(r.hits.length?'[data-field=hit]':'[data-field=query]'):r.mode==='units'&&!(Number(r.grams)>=10)?'[data-field=grams]':'[data-field=amount]');
     el.scrollIntoView({block:'center'});target?.focus({preventScroll:true});
   }
   function summary(){
@@ -136,7 +149,7 @@
       ${group?`${r.missing.length?`<p class="import-warning">${r.missing.length} חלופות שאושרו בעבר לא נמצאו. הן לא יוסרו מהזיכרון ללא אישורך.</p><button type="button" class="ghost" data-import-action="drop-missing">הסר חלופות חסרות מדרישה זו</button>`:''}<label>סנן הצעות (שם, מותג, ברקוד או גודל אריזה)<input type="search" data-field="filter" value="${esc(r.filter)}" placeholder="למשל סוגת 1 קג" maxlength="200"></label><p class="import-filter-count" role="status"></p><div class="import-candidates"><p class="sheet-note">סמן רק מוצרים שעומדים בדרישה. חלופות מסומנות נשארות מוצגות גם בעת סינון. חיפוש בקטלוג למעלה יאפשר למצוא מוצרים נוספים.</p>
       ${r.hits.map(h=>`<label class="import-candidate"><input type="checkbox" data-field="candidate" value="${esc(h.key)}" ${candidates.includes(h.key)?'checked':''}> <span dir="auto">${esc(desc(h))}</span></label>`).join('')||'<p>אין הצעות עדיין. שנה את החיפוש או לחץ חפש.</p>'}
       ${r.candidates.filter(h=>!r.hits.some(x=>x.key===h.key)).map(h=>`<label class="import-candidate"><input type="checkbox" data-field="candidate" value="${esc(h.key)}" checked> <span dir="auto">${esc(desc(h))} (נבחר בחיפוש קודם)</span></label>`).join('')}
-      <label><input type="checkbox" data-field="equivalent" ${r.equivalent?'checked':''}> אישרתי שכל החלופות מתאימות לדרישה, וניתן להשתמש באותה כמות (או משקל) בכל אחת</label><p class="sheet-note">עד 20 מוצרים. מחיר של מוצר אחד יחושב בכל סניף; אין הבטחת מלאי. שינוי חיפוש מאפשר להוסיף חלופות נוספות.</p></div>`: `
+      <label ${r.candidates.length===1?'hidden':''}><input type="checkbox" data-field="equivalent" ${r.equivalent?'checked':''} ${r.candidates.length<2?'disabled':''}> אישרתי שכל החלופות מתאימות לדרישה, וניתן להשתמש באותה כמות (או משקל) בכל אחת</label><p class="sheet-note">עד 20 מוצרים. מחיר של מוצר אחד יחושב בכל סניף; אין הבטחת מלאי. שינוי חיפוש מאפשר להוסיף חלופות נוספות.</p></div>`: `
       <label>מוצר מהקטלוג<select data-field="hit"><option value="">בחר מוצר…</option>${r.hits.map(h=>`<option value="${esc(h.key)}" ${selected===h.key?'selected':''}>${esc(desc(h))}</option>`).join('')}</select></label>`}
       ${r.hit&&!group?`<div class="import-selected" dir="auto">${esc(desc(r.hit))}</div>`:''}
       <div class="import-quantity"><label>כמות<input type="number" data-field="amount" min="0.01" max="999" step="${r.mode==='kg'?'0.001':'1'}" value="${esc(r.amount)}"></label>
@@ -160,8 +173,11 @@
     state.classList.toggle('import-warning',r.enabled&&!r.pending&&!!reason);state.classList.toggle('import-needs-fix',r.enabled&&!r.pending&&!!reason);
     let amount='';try{const it=P.item(r.hit,r.mode,r.amount,r.grams,ProduceQty);amount=r.hit.is_weighted?`משקל לסל: ${it.unit_count?'≈ ':''}${it.qty} ק״ג`:`כמות לסל: ${it.qty} אריזות/יחידות`;quantity.textContent=amount;quantity.classList.remove('import-warning');}
     catch(e){quantity.textContent=r.enabled?e.message:'';quantity.classList.toggle('import-warning',r.enabled);}
-    el.querySelector('.import-compact-summary').textContent=[r.matchMode==='group'?`${r.candidates.length} חלופות`:r.hit?.name||'',amount].filter(Boolean).join(' · ');
-    el.querySelector('[data-import-action=next]').disabled=busy||(r.enabled&&!!reason);
+    el.querySelector('.import-compact-summary').textContent=[r.matchMode==='group'?`${r.candidates.length} חלופות`:r.hit?.name||'',amount,r.rememberedNow?'נשמר לייבואים הבאים':''].filter(Boolean).join(' · ');
+    quantity.classList.toggle('import-needs-fix',r.enabled&&!r.pending&&!!reason);
+    if(r.enabled&&reason){quantity.textContent=reason;quantity.classList.add('import-warning');}
+    else if(r.rememberedNow&&r.enabled){quantity.textContent+=' · ההתאמה נשמרה לייבואים הבאים';}
+    el.querySelector('[data-import-action=next]').disabled=busy||(r.enabled&&!!reason&&reason!==APPROVAL);
     filterCandidates(r,el);
   }
   function render(){list.innerHTML=rows.map(rowHTML).join('');summary();}
@@ -172,7 +188,7 @@
     const qs=(auto?r.queries:[r.query]).map(q=>String(q).trim().slice(0,200)).filter(Boolean).slice(0,3);
     if(!qs.length){r.pending=false;r.status='הזן שם מוצר לחיפוש';redraw(r);return;}
     const seq=++r.seq;r.pending=true;
-    r.hits=[];if(r.matchMode!=='group')selectHit(r,null);r.status='מחפש בקטלוג המקומי…';redraw(r);
+    r.rememberedNow=false;r.hits=[];if(r.matchMode!=='group'){r.suggested=false;selectHit(r,null);}r.status='מחפש בקטלוג המקומי…';redraw(r);
     const current=()=>gen===generation&&seq===r.seq&&dlg.open&&rows.includes(r);
     try{
       const hits=new Map();
@@ -184,10 +200,17 @@
           r.matchMode='group';r.candidates=remembered.map(k=>hits.get(k)).filter(Boolean);r.missing=remembered.filter(k=>!hits.has(k));r.equivalent=r.candidates.length===remembered.length&&new Set(r.candidates.map(h=>!!h.is_weighted)).size===1;
           selectHit(r,r.candidates[0]);r.status=r.equivalent?'חלופות שאישרת בעבר — אפשר לערוך או להוסיף':'חלק מהחלופות השמורות לא נמצאו בחיפוש הנוכחי — בדוק והוסף לפי הצורך';
         }else if(hits.has(remembered)){r.matchMode='single';selectHit(r,hits.get(remembered));r.status='התאמה שאישרת בעבר';}
+        else if(!remembered&&r.hits.length===1){
+          const h=r.hits[0];if(r.matchMode==='group'){r.candidates=[h];r.equivalent=true;}
+          selectHit(r,h);r.suggested=true;r.status=APPROVAL;
+        }
       }else if(r.matchMode==='group'&&r.missing.length){
         const recovered=r.missing.filter(k=>hits.has(k));
         r.candidates.push(...recovered.map(k=>hits.get(k)));r.missing=r.missing.filter(k=>!hits.has(k));
-        if(!r.hit&&r.candidates.length)selectHit(r,r.candidates[0]);
+        if(!r.hit&&r.candidates.length)selectHit(r,r.candidates[0]);if(r.candidates.length===1)r.equivalent=true;
+      }else if(!r.hit&&!r.candidates.length&&r.hits.length===1){
+        const h=r.hits[0];if(r.matchMode==='group'){r.candidates=[h];r.equivalent=true;}
+        selectHit(r,h);r.suggested=true;r.status=APPROVAL;
       }
     }catch{if(!current())return;r.status='החיפוש נכשל. ניתן לנסות שוב.';}
     if(current()){r.pending=false;redraw(r);}
@@ -201,7 +224,11 @@
   $('#import-review > .sheet-note').textContent='בדוק את השורות המסומנות בכוכבית. פתח מוצר אחד לעריכה, סיים והמשך. מוצרים מוכנים אינם דורשים בחירה מחדש.';
   $('#import-summary').after($('#import-blockers'));
   const options=dlg.querySelector('.import-options'), more=document.createElement('details'), caption=document.createElement('summary');
-  caption.textContent='אפשרויות ייבוא נוספות (החלפה, איחוד, זיכרון)';more.append(caption);options.before(more);more.append(options);
+  // Make the per-import opt-out visible before the first individual approval.
+  const remember=$('#import-remember'), rememberLabel=remember.closest('label');
+  rememberLabel.replaceChildren(remember,document.createTextNode(' זכור התאמות שאישרתי לייבואים הבאים (מיד בסיום כל פריט, במכשיר זה)'));
+  $('#import-summary').after(rememberLabel);
+  caption.textContent='אפשרויות ייבוא נוספות (החלפה, איחוד, מחיקת זיכרון)';more.append(caption);options.before(more);more.append(options);
   $('#import-entry').hidden=false;
   $('#import-open').onclick=async()=>{
     if(busy||dlg.open)return;
@@ -227,22 +254,22 @@
     const r=get(+e.target.closest('[data-import-id]')?.dataset.importId), f=e.target.dataset.field;if(!r||!f)return;
     if(f==='filter'){r.filter=e.target.value;filterCandidates(r,e.target.closest('.import-row'));return;}
     if(['amount','grams'].includes(f)){r[f]=e.target.value;validate(r);summary();}
-    if(f==='query'){r.query=e.target.value;r.seq++;r.pending=false;r.status='החיפוש השתנה — לחץ חפש';if(r.matchMode!=='group'){r.hit=null;r.hits=[];}const el=e.target.closest('.import-row');const picker=el.querySelector('[data-field=hit]');if(picker)picker.innerHTML='<option value="">בחר מוצר…</option>';el.querySelector('.import-selected')?.remove();el.querySelector('.import-status').textContent=r.status;validate(r);summary();}
+    if(f==='query'){r.rememberedNow=false;r.query=e.target.value;r.seq++;r.pending=false;r.status='החיפוש השתנה — לחץ חפש';if(r.matchMode!=='group'){r.hit=null;r.hits=[];}const el=e.target.closest('.import-row');const picker=el.querySelector('[data-field=hit]');if(picker)picker.innerHTML='<option value="">בחר מוצר…</option>';el.querySelector('.import-selected')?.remove();el.querySelector('.import-status').textContent=r.status;validate(r);summary();}
   });
   list.addEventListener('change',e=>{
     const r=get(+e.target.closest('[data-import-id]')?.dataset.importId), f=e.target.dataset.field;if(!r||!f)return;
     if(f==='enabled'){r.enabled=e.target.checked;validate(r);summary();if(r.enabled&&r.seq===0&&r.query)search(r,true);}
     if(f==='matchMode'){
-      r.matchMode=e.target.value;r.equivalent=false;r.candidates=[];r.missing=[];selectHit(r,null);redraw(r);
+      r.suggested=false;r.rememberedNow=false;r.matchMode=e.target.value;r.equivalent=false;r.candidates=[];r.missing=[];selectHit(r,null);redraw(r);
     }
     if(f==='candidate'){
       const h=[...r.hits,...r.candidates].find(x=>x.key===e.target.value);if(!h)return;
       if(e.target.checked&&r.candidates.length>=20){say('עד 20 חלופות לכל דרישה');redraw(r);return;}
       const previous=r.candidates[0];r.candidates=e.target.checked?[...r.candidates,h]:r.candidates.filter(x=>x.key!==h.key);
-      if(e.target.checked||!r.candidates.length)r.equivalent=false;if(previous!==r.candidates[0]){const same=previous&&r.candidates[0]&&!!previous.is_weighted===!!r.candidates[0].is_weighted;if(same)r.hit=r.candidates[0];else selectHit(r,r.candidates[0]);}redraw(r);
+      r.suggested=false;r.rememberedNow=false;if(r.candidates.length===1)r.equivalent=true;else if(e.target.checked||!r.candidates.length)r.equivalent=false;if(previous!==r.candidates[0]){const same=previous&&r.candidates[0]&&!!previous.is_weighted===!!r.candidates[0].is_weighted;if(same)r.hit=r.candidates[0];else selectHit(r,r.candidates[0]);}redraw(r);
     }
-    if(f==='equivalent'){r.equivalent=e.target.checked;validate(r);summary();}
-    if(f==='hit'){selectHit(r,r.hits.find(h=>h.key===e.target.value));redraw(r);}
+    if(f==='equivalent'){r.equivalent=r.candidates.length===1||(r.candidates.length>1&&e.target.checked);r.rememberedNow=false;validate(r);summary();}
+    if(f==='hit'){r.suggested=false;r.rememberedNow=false;selectHit(r,r.hits.find(h=>h.key===e.target.value));redraw(r);}
     if(f==='mode'){
       const next=e.target.value;
       if(next==='kg'&&r.mode==='units'&&Number(r.grams)>0)r.amount=ProduceQty.roundKg(Number(r.amount)*Number(r.grams)/1000);
@@ -254,8 +281,18 @@
     const b=e.target.closest('button'),r=get(+b?.closest('[data-import-id]')?.dataset.importId);if(!r)return;
     if(b.dataset.importAlt!==undefined){r.query=b.dataset.importAlt;search(r);return;}
     if(b.dataset.importAction==='toggle'){if(activeId===r.id){activeId=null;render();}else activate(r.id);}
-    if(b.dataset.importAction==='next'&&(!r.enabled||!reviewProblems().has(r.id)))nextRow(r);
-    if(b.dataset.importAction==='drop-missing'){if(window.confirm('להסיר את החלופות החסרות מדרישה זו?')){r.missing=[];redraw(r);}}
+    if(b.dataset.importAction==='next'){
+      const reason=reviewProblems().get(r.id);
+      if(r.enabled&&reason&&reason!==APPROVAL)return;
+      if(r.enabled){
+        r.suggested=false;
+        r.rememberedNow=rememberRow(r);
+        r.status=r.rememberedNow?'ההתאמה נשמרה לייבואים הבאים':'ההתאמה אושרה לייבוא הנוכחי';
+      }
+      nextRow(r);
+      if(r.enabled)say(r.rememberedNow?'ההתאמה נשמרה לייבואים הבאים, גם לפני שמירת הסל.':$('#import-remember').checked?'ההתאמה אושרה, אך לא ניתן היה לשמור אותה בזיכרון המקומי.':'ההתאמה אושרה לייבוא הנוכחי בלבד.');
+    }
+    if(b.dataset.importAction==='drop-missing'){if(window.confirm('להסיר את החלופות החסרות מדרישה זו?')){r.missing=[];if(r.candidates.length===1)r.equivalent=true;redraw(r);}}
     if(b.dataset.importAction==='search'){r.filter='';search(r);}
     if(b.dataset.importAction==='remove'){r.enabled=false;nextRow(r);say('השורה לא תיכלל בסל. אפשר לסמן אותה מחדש.');}
   });
@@ -287,7 +324,7 @@
       const saved=await api(cart.id?`/api/carts/${cart.id}`:'/api/carts',{method:cart.id?'PUT':'POST',body});
       S.cart={id:saved.id,name:saved.name,items:saved.items};local.set('cart',saved.id);
       for(const r of selected){const h=r.hit;S.meta[h.key]={...S.meta[h.key],name:h.name,manufacturer:h.manufacturer,is_weighted:!!h.is_weighted,min:h.min_price,max:h.max_price,stores:h.store_count,img:h.img||S.meta[h.key]?.img};}
-      if($('#import-remember').checked){const memory=new Map(readMemory());for(const r of selected){const k=signature(r);if(k){for(const old of [...memory.keys()])if(signature({raw:old})===k)memory.delete(old);memory.set(k,r.matchMode==='group'?r.candidates.map(h=>h.key):r.hit.key);}}local.set(MEM,JSON.stringify([...memory].slice(-200)));}
+      for(const r of selected)rememberRow(r);
       S.result=null;S.pin=null;S.sel=null;S.trend=null;renderBasket();loadCarts();compareNow();
       closeSheet(dlg);toast(`יובאו ${selected.length} שורות לסל`,null,null,'success');
     }catch(e){say('שמירת הסל נכשלה: '+(e.detail||'בדוק את החיבור המקומי ונסה שוב. הייבוא נשאר פתוח.'));}
