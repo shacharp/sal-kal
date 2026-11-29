@@ -50,6 +50,32 @@ with tempfile.TemporaryDirectory(prefix='sal-poly-') as tmp:
             assert {s['store_id'] for s in (await cl.get('/api/local/polygon-stores')).json()['stores']}=={1,2,3,4}
             r=await cl.post('/api/compare',json={'items':[{'key':key,'qty':1}]},headers=headers); assert r.status_code==200,r.text
             assert {b['store_id'] for b in r.json()['branches']}=={1,4},r.json()['branches']
+            # RC13.3: the local comparison inventory must include all nine polygon shops,
+            # not just branches that contribute to the confirmed ranking.
+            for sid, ts in [(5,fresh),(6,fresh),(7,fresh),(8,200001010000),(9,0),(10,fresh),(11,fresh)]:
+                c.execute('INSERT INTO stores(chain_id,store_id,name,address,city,store_type,last_price_ts,price_full_ts,promo_full_ts) VALUES(?,?,?,?,?,?,?,?,?)',
+                          (cid,sid,'Branch '+str(sid),'Street','4000',1,ts,ts,ts))
+                coords[cid,sid]=(32.785,35.02,'exact')
+            k2=key[:11]+'8'
+            k2+=str((-sum(int(n)*(1 if i%2==0 else 3) for i,n in enumerate(k2)))%10)
+            c.execute("INSERT INTO products(key,code,name,scope,store_count) VALUES(?,?,?,'global',4)",(k2,k2,'Second product'))
+            c.execute('INSERT INTO item_names(key,chain_id,name,ts) VALUES(?,?,?,?)',(k2,cid,'Second product',fresh))
+            for sid,k,price,ts in [(1,k2,2,fresh),(4,k2,4,fresh),(5,key,15,fresh),(6,k2,3,fresh),(8,key,1,200001010000),(10,key,9,fresh),(11,key,30,fresh)]:
+                c.execute('INSERT INTO prices VALUES(?,?,?,?,?)',(k,cid,sid,price,ts))
+            c.execute('INSERT INTO price_flags VALUES(?,?,?,?)',(key,cid,10,11))
+            c.commit()
+            near=(await cl.get('/api/stores/near')).json()
+            r=(await cl.post('/api/compare',json={'items':[{'key':key,'qty':1},{'key':k2,'qty':1}]},headers=headers)).json()
+            branches=r['all_branches']; by={b['store_id']:b for b in branches}
+            assert len(branches)==near['total']==9 and set(by)=={s['store_id'] for s in near['stores']},(branches,near)
+            assert [b['store_id'] for b in branches[:2]]==[1,4],branches
+            assert by[1]['total']==13 and by[4]['total']==18
+            assert by[1]['lines'][0]['cost']==11 and by[4]['lines'][0]['cost']==14
+            assert all(by[i]['comparison_status']=='partial' and by[i]['priced_count']==1 for i in (5,6,11)),by
+            assert {i:by[i]['reason'] for i in (7,8,9,10)}=={7:'no_matching_prices',8:'stale',9:'no_data',10:'unconfirmed'},by
+            assert all(by[i]['comparison_status']=='unavailable' and by[i]['priced_count']==0 for i in (7,8,9,10))
+            assert by[8]['lines']==[] and by[9]['lines']==[]
+            assert all(b['total_count']==2 for b in branches)
             assert (await cl.put('/api/settings',json={'prefs':{'area':'home'}},headers=headers)).status_code==200
             assert (await cl.get('/api/stores/near')).json()['polygon'] is None
             assert (await cl.put('/api/settings',json={'prefs':{'area':'polygon'}},headers=headers)).status_code==200

@@ -175,7 +175,39 @@ function metaHTML(it) {
 // at the store the cart is priced at (the cheapest, or the one you tap), and where the whole cart costs least.
 // a chain where nothing in the cart counts (all missing or not yet confirmed) has no total to compare
 const counted = c => !nCompared() || (view(c)?.covered || 0) > 0;
-const pinned = () => { const ch = S.result?.chains || []; return ch.find(c => String(c.chain_id) === S.pin) || ch.find(counted) || ch[0] || null; };
+// Local all-branches mode uses actual per-branch prices, not the chain's winning branch.
+const areaBranches = () => !delivery() && Array.isArray(S.result?.all_branches) ? S.result.all_branches : null;
+const areaMode = () => S.allBranches && areaBranches() !== null;
+const sameBranch = (a,b) => !!a && !!b && String(a.chain_id) === String(b.chain_id) && String(a.store_id) === String(b.store_id);
+const chosenBranch = () => { const bs = areaBranches() || []; return bs.find(b => sameBranch(b, S.sel)) || bs[0] || null; };
+const asChain = b => ({ chain_id: b.chain_id, name: b.chain, in_store: b, online: null });
+const pinned = () => { if (areaMode()) { const b = chosenBranch(); return b ? asChain(b) : null; } const ch = S.result?.chains || []; return ch.find(c => String(c.chain_id) === S.pin) || ch.find(counted) || ch[0] || null; };
+const branchStatus = b => ({full:brText('סל מלא','Complete basket'), estimated:brText('סל מלא משוער','Complete estimated basket'), partial:brText('סל חלקי','Partial basket'), unavailable:brText('ללא מחיר להשוואה','No comparable price')})[b.comparison_status] || '';
+const branchReason = b => ({stale:brText('נתוני המחירים אינם עדכניים','Price data is outdated'), no_data:brText('טרם התקבלו נתוני מחירים','No price data received'), no_matching_prices:brText('לא נמצאו מחירים מתאימים לפריטי הסל','No matching basket prices'), unconfirmed:brText('המחירים שנמצאו אינם מאומתים','Prices found are not confirmed'), partial_prices:brText('חסרים מחירים לחלק מהפריטים','Some items have no usable price')})[b.reason] || '';
+const branchAmount = b => b.comparison_status === 'estimated' ? estimateMoney(b.estimated_total) : b.comparison_status === 'unavailable' ? '—' : b.partial_estimate != null ? estimateMoney(b.partial_estimate) : money(b.total);
+const branchCoverage = b => t('{a} of {n} products', {a:b.priced_count,n:b.total_count});
+// A full-format brand already contains its parent chain name. Keep both only when distinct.
+function branchTitle(v, chain) {
+  const a = clean(cn(chain)), b = clean(v.brand);
+  if (!b || a === b) return a;
+  if (!a || b.startsWith(a + ' ') || b.startsWith(a + '-')) return b;
+  if (a.startsWith(b + ' ')) return a;
+  return `${a} · ${b}`;
+}
+function branchShortName(v, chain) {
+  let name = storeName(v);
+  const title = branchTitle(v, chain), brand = clean(v.brand), parent = clean(cn(chain));
+  // Remove only leading complete labels; don't delete matching words inside an address.
+  for (const prefix of [...new Set([title,brand,parent,...(brand && parent && brand.startsWith(parent + ' ') ? [brand.slice(parent.length).trim()] : [])])].filter(Boolean).sort((a,b)=>b.length-a.length)) {
+    if (name === prefix) continue;
+    if (name.startsWith(prefix) && /^[\s·–—:,-]/.test(name.slice(prefix.length))) name = name.slice(prefix.length).replace(/^[\s·–—:,-]+/,'');
+  }
+  return name || storeName(v);
+}
+function branchSub(v, chain, coverage, reason='') {
+  const name = branchShortName(v,chain), loc = [name, v.distance_km != null ? distOf(v) : ''].filter(Boolean).join(' · ');
+  return `<span class="ls-sub branch-sub" title="${esc([loc,coverage,reason].filter(Boolean).join(' · '))}"><span class="ls-location">${esc(loc)}</span><span class="ls-coverage">${esc(coverage)}</span></span>${reason ? `<span class="ls-reason">${esc(reason)}</span>` : ''}`;
+}
 const lineAt = (c, key) => c ? view(c)?.lines.find(l => l.key === key) : null;
 const wide = () => matchMedia('(min-width: 1100px)').matches;
 
@@ -183,10 +215,11 @@ const selectedQuantity = l => l?.target_kg!=null ? `${l.selected_weighted?l.sele
 const groupMissing = l => l?.candidate_reason==='unconfirmed'?'יש מחיר לחלופה, אך הוא לא עבר אימות':'אין נתוני מחיר עדכניים לחלופות שאישרת בסניף';
 function itemNote(it, c, l) {
   const m = S.meta[it.key] || {}, kg = m.is_weighted;
+  if (!l && areaMode() && c) return `<span class="warn">${esc(branchReason(view(c)))}</span>`;
   if(it.candidate_keys){const status=l?.selected_name?` · נבחר: ${esc(l.selected_name)}${selectedQuantity(l)?' · '+esc(selectedQuantity(l)):''}`:l?.status==='missing'?' · '+groupMissing(l):'';return `${it.candidate_keys.length} חלופות מאושרות${status}`;}
   if (!l) return metaHTML(it);
   const each = p => ProduceQty.inUnits(it) ? `${esc(cartQtyText(it, kg))} × ${money(p)}${perKg()}` : it.qty !== 1 ? `${fmtQty(it.qty, kg)} × ${money(p)}` : money(p) + (kg ? perKg() : '');
-  if (l.status === 'missing') return `<span class="warn">${t('Not at {chain}', { chain: esc(cn(c.name)) })}</span>`;
+  if (l.status === 'missing') return `<span class="warn">${areaMode()?brText('אין מחיר מתאים בסניף','No matching price at this branch'):t('Not at {chain}', { chain: esc(cn(c.name)) })}</span>`;
   if (l.status === 'unconfirmed') return `<span class="unc">${unconfText(l)} · ${t('Not counted')}</span>`;
   if (l.status === 'not_compared') {
     const p = ncPick(l);
@@ -197,6 +230,7 @@ function itemNote(it, c, l) {
     + (l.deals_not_counted?.length ? ` · <span class="unc" title="${esc(l.deals_not_counted.join(' · '))}">${t('Deal not counted')}</span>` : '');
 }
 function itemPrice(it, l) {
+  if (!l && areaMode() && chosenBranch()) return '—';
   if(l?.candidate_group&&Number.isFinite(l.estimated_cost))return estimateMoney(l.estimated_cost);
   if (!l) return S.comparing && !S.result ? '<span class="sk-price" aria-hidden="true"></span>' : '';
   if (l.status === 'ok') return (l.promo ? dealTip(l) : '') + (ProduceQty.inUnits(it) ? estimateMoney(l.cost) : money(l.cost));
@@ -261,11 +295,12 @@ function updateTotals() {
   const units = S.cart.items.reduce((t, i) => t + (S.meta[i.key]?.is_weighted ? 1 : i.qty), 0);
   $('#basket-count').textContent = n || '';
   $('#lc-sum').innerHTML = !n ? '' : `${plural(n, 'product')}${units !== n ? ` · ${plural(units, 'item')}` : ''}`
-    + (c ? ` · ${t('prices at {chain}', { chain: `<strong>${esc(cn(c.name))}</strong>` })}` : '');
+    + (c ? ` · ${t('prices at {chain}', { chain: `<strong>${esc(areaMode() ? branchTitle(view(c),c.name) + " · " + branchShortName(view(c),c.name) : cn(c.name))}</strong>` })}` : '');
   $('#cart-bar').hidden = !n;
   $('#map-go').hidden = !n;  // "Go to comparison" under the home map, once the cart has something
   $('#cb-n').textContent = n;
   const v = c && view(c);
+  if (areaMode() && v) { $('#cb-txt').innerHTML = `<strong class="num">${branchAmount(v)}</strong> · ${esc(branchTitle(v,v.chain))} · ${esc(branchCoverage(v))}`; renderStores(); return; }
   $('#cb-txt').innerHTML = !c ? t('Finding the cheapest store…') : !nCompared() ? t('Not compared')
     : t('{price} at {chain}', { price: `<strong class="num">${money(paid(c))}</strong>`, chain: esc(cn(c.name)) }) + (full(c) ? '' : ` · ${t('{a} of {n}', { a: v.covered, n: nCompared() })}`);
   renderStores();
@@ -279,6 +314,25 @@ function renderStores() {
   if (!S.cart.items.length) { el.innerHTML = ''; return; }
   const n = nCompared();
   if (!S.result) { el.innerHTML = `<p class="lc-wait"><span class="spin" aria-hidden="true"></span>${t('Finding the cheapest store…')}</p>`; return; }
+  $('#all-branches').checked = S.allBranches;
+  $('#all-branches').closest('.switch').hidden = delivery();
+  if (areaMode()) {
+    const bs = areaBranches(), selected = chosenBranch(), best = bs.find(b=>b.comparison_status==='full');
+    $('#lc-label').innerHTML = `${t('All branches')} <span>· ${bs.length}</span>`;
+    let group = null;
+    const scroll = el.querySelector('.lc-scroll')?.scrollTop || 0;
+    el.innerHTML = '<div class="lc-scroll">' + bs.map((b,i) => {
+      const status = b.comparison_status, sep = status !== group ? (group=status, `<p class="lc-sep">${esc(branchStatus(b))} (${bs.filter(x=>x.comparison_status===status).length})</p>`) : '';
+      const on = sameBranch(selected,b), cheapest = sameBranch(best,b);
+      return sep + `<button type="button" class="lc-store${cheapest?' best':''}${on?' on':''}" data-branch="${i}" aria-pressed="${on}" title="${esc(storeName(b))}">
+        <span class="ls-name">${esc(branchTitle(b,b.chain))}${cheapest?` <em>${t('Cheapest')}</em>`:''}</span>
+        ${branchSub(b,b.chain,branchCoverage(b),branchReason(b))}
+        <span class="ls-total num">${branchAmount(b)}</span></button>`;
+    }).join('') + '</div>';
+    if (el.querySelector('.lc-scroll')) el.querySelector('.lc-scroll').scrollTop = scroll;
+    if (!bs.length) el.innerHTML = `<p class="lc-wait">${brText('אין סניפים באזור שנבחר','No branches in the selected area')}</p>`;
+    return;
+  }
   if (!ch.length) {
     el.innerHTML = `<p class="lc-wait">${onWay() && !delivery() ? t('No store on your way has these products.') : radius() && !delivery() ? t('No store within {n} km has these products.', { n: radius() }) : t('No store has these products.')} <button class="linkish" type="button" data-open-loc>${onWay() ? t('Change') : t('Change distance')}</button></p>`;
     return;
@@ -295,8 +349,8 @@ function renderStores() {
       const on = sel && String(sel.chain_id) === String(b.chain_id) && sel.store_id === b.store_id;
       const best = i === 0 && b.complete && n > 0;
       return sep + `<button type="button" class="lc-store${best ? ' best' : ''}${on ? ' on' : ''}" data-branch="${i}" aria-pressed="${!!on}">
-        <span class="ls-name">${esc(cn(b.chain))}${best ? ` <em>${t('Cheapest')}</em>` : ''}</span>
-        <span class="ls-sub">${b.brand ? bdi(b.brand) + ' · ' : ''}${bdi(storeName(b))}${b.distance_km != null ? ` · ${distOf(b)}` : ''} · ${countText(b.covered, b.complete, n)}</span>
+        <span class="ls-name">${esc(branchTitle(b,b.chain))}${best ? ` <em>${t('Cheapest')}</em>` : ''}</span>
+        ${branchSub(b,b.chain,countText(b.covered,b.complete,n))}
         <span class="ls-total num">${n ? money(b.total) : ''}</span></button>`;
     }).join('') + '</div>';
     return;
@@ -310,38 +364,44 @@ function renderStores() {
     const where = delivery() ? (v.fee == null ? t('Delivered · fee not set') : v.fee === 0 ? t('Free delivery') : t('incl. {fee} delivery', { fee: money(v.fee) }))
       : (v.brand ? bdi(v.brand) + ' · ' : '') + bdi(storeName(v)) + (v.distance_km != null ? ` · ${distOf(v)}` : '');
     return `<button type="button" class="lc-store${c === p ? ' on' : ''}${best ? ' best' : ''}" data-pin="${esc(c.chain_id)}" aria-pressed="${c === p}">
-      <span class="ls-name">${esc(cn(c.name))}${best ? ` <em>${t('Cheapest')}</em>` : ''}</span>
-      <span class="ls-sub">${where} · ${countText(v.covered, full(c), n, full(c) ? '' : ' products')}</span>
+      <span class="ls-name">${esc(delivery()?cn(c.name):branchTitle(v,c.name))}${best ? ` <em>${t('Cheapest')}</em>` : ''}</span>
+      ${delivery()?`<span class="ls-sub">${where} · ${countText(v.covered, full(c), n)}</span>`:branchSub(v,c.name,countText(v.covered,full(c),n))}
       <span class="ls-total num">${n ? money(paid(c)) : ''}</span></button>`;
   }).join('');
 }
-function pin(id) { haptic('select'); S.pin = id; S.sel = null; renderBasket(); drawPins(); renderStoreCard(true); }
+function pin(id) { haptic('select'); S.pin = id; S.sel = null; if(areaMode()){const b=areaBranches().find(b=>String(b.chain_id)===String(id)); if(b) S.sel={chain_id:String(b.chain_id),store_id:b.store_id};} renderBasket(); renderResults(); drawPins(); renderStoreCard(true); }
 S.allBranches = local.get('branches') === 'all' || (typeof PERSONAL_PRIVATE !== 'undefined' && local.get('branches') == null);
 function setAllBranches(on) {
-  if (!on) clearBranchFocus();
+  if (!on) { clearBranchFocus(); S.sel = null; }
   haptic('select');
   S.allBranches = on;
   local.set('branches', on ? 'all' : 'best');
-  renderStores();
+  renderBasket();
+  renderResults();
+  drawPins();
   drawDots();
   renderMapInfo();
+  renderStoreCard(false);
 }
 $('#all-branches').addEventListener('change', e => setAllBranches(e.target.checked));
 // a branch row: select it — its route, address and hours under the map (the map lives on checkout)
 function selectBranch(b) {
   clearBranchFocus();
+  if (!b) return;
   S.sel = { chain_id: String(b.chain_id), store_id: b.store_id };
+  S.pin = String(b.chain_id);
+  renderBasket();
+  renderResults();
   drawPins();
-  renderStores();
   if ($('#map-wrap').closest('[hidden]') || !$('#map-wrap').offsetParent) {
     closeCart();
     go('#/basket');
-    setTimeout(() => { renderStoreCard(true); $('#map-wrap').scrollIntoView({ block: 'center', behavior: 'smooth' }); }, 650);
+    setTimeout(() => { renderStoreCard(true); $(areaMode()?'#results':'#map-wrap').scrollIntoView({ block: 'center', behavior: 'smooth' }); }, 650);
   } else renderStoreCard(true);
 }
 $('#lc-stores').addEventListener('click', e => {
   const b = e.target.closest('[data-pin]'); if (b) return pin(b.dataset.pin);
-  const r = e.target.closest('[data-branch]'); if (r) selectBranch(S.result.branches[+r.dataset.branch]);
+  const r = e.target.closest('[data-branch]'); if (r) selectBranch((areaMode()?areaBranches():S.result.branches)[+r.dataset.branch]);
 });
 
 let saving = Promise.resolve();
@@ -1304,6 +1364,13 @@ async function initMapOnce() {
     const content = document.createElement('div');
     content.innerHTML = `<strong>${esc(cn(f.chain))}</strong>${f.brand ? ` · <bdi>${esc(f.brand)}</bdi>` : ''}<br><bdi>${esc(f.name)}</bdi> · ${distOf({ precision: f.precision, distance_km: +f.km })}`;
     if (mapData?.personal_branches && f.chain_id) {
+      const branch = areaMode() && areaBranches().find(b=>sameBranch(b,f));
+      if (branch) {
+        const choose = document.createElement('button');
+        choose.type='button'; choose.className='pill'; choose.textContent=brText('הצג סל בסניף','Show basket at branch');
+        choose.addEventListener('click',()=>{pop.remove();selectBranch(branch);});
+        content.append(choose);
+      }
       const status = document.createElement('div');
       status.textContent = `${brPrice(f.price_status)} · ${brPrecision(f.precision)}`;
       const btn = document.createElement('button');
@@ -1332,7 +1399,22 @@ function drawPins() {
   if (!map) return;
   pins.forEach(m => m.remove());
   pins = [];
-  if (delivery() || !S.cart.items.length || !nCompared() || planShown()) return;  // on the way, stop pins replace these
+  if (delivery() || !S.cart.items.length || (!nCompared() && !areaMode()) || planShown()) return;  // on the way, stop pins replace these
+  if (areaMode()) {
+    const bs = areaBranches(), sel = chosenBranch(), top = bs.filter(b=>b.comparison_status!=='unavailable').slice(0,4);
+    const shown = sel && sel.comparison_status!=='unavailable' && !top.some(b=>sameBranch(b,sel)) ? [...top,sel] : top;
+    for (const b of shown) {
+      if (b.lat == null) continue;
+      const el = document.createElement('button'), on = sameBranch(b,sel), best = b.comparison_status==='full' && sameBranch(b,top[0]);
+      el.type='button'; el.className=`price-pin${best?' best':''}${on?' on':''}${b.precision==='town'?' approx':''}`;
+      el.style.zIndex=on?60:50-shown.indexOf(b);
+      el.innerHTML=`${best?`<em>${t('Cheapest')}</em>`:''}<b class="num">${branchAmount(b)}</b><span>${esc(branchTitle(b,b.chain))}</span>`;
+      el.title=`${branchTitle(b,b.chain)} · ${storeName(b)}`;
+      el.addEventListener('click',e=>{e.stopPropagation();selectBranch(b);});
+      pins.push(new maplibregl.Marker({element:el,anchor:'bottom',offset:[0,-4]}).setLngLat([b.lon,b.lat]).addTo(map));
+    }
+    return;
+  }
   const top = (S.result?.chains || []).filter(counted).slice(0, 4), p = pinned(), n = nCompared();
   const ch = !p || top.includes(p) ? top : [...top, p];  // the store you picked always has its pin
   // every pin stays a full price pin; where they overlap, the one you picked is on top, then cheapest to dearest
@@ -1361,7 +1443,9 @@ const ICO = {
   go: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10.2 16 4.5l-5.6 12-1.5-4.8z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>',
 };
 function selStore() {
-  if (delivery() || !S.result?.chains?.length) return null;
+  if (delivery()) return null;
+  if (areaMode()) return chosenBranch();
+  if (!S.result?.chains?.length) return null;
   const b = S.sel && (S.result.branches || []).find(x => String(x.chain_id) === S.sel.chain_id && x.store_id === S.sel.store_id);
   if (b) return b;
   const c = pinned();
@@ -1388,8 +1472,8 @@ function hoursHTML(h, gsearch) {
     <a href="${gsearch}" target="_blank" rel="noopener noreferrer">${t('see them on Google Maps')}</a></span>`;
 }
 function storeCardHTML(v, d, h) {
-  const top = S.result.chains[0], best = top.in_store, n = nCompared();
-  const isBest = n > 0 && !!top.in_store?.complete && String(best.chain_id) === String(v.chain_id) && best.store_id === v.store_id;
+  const top = S.result.chains[0], best = top?.in_store, n = nCompared();
+  const isBest = areaMode() ? sameBranch(v,areaBranches().find(b=>b.comparison_status==='full')) : n > 0 && !!best?.complete && sameBranch(best,v);
   const addr = d ? [d.address, d.city].filter(Boolean).join(', ') : '';
   // a branch placed only at its town's point: no road distance, drive time or route; directions search its address
   const town = (d?.precision || v.precision) === 'town', brand = d?.brand || v.brand;
@@ -1401,8 +1485,8 @@ function storeCardHTML(v, d, h) {
   const away = town ? t('about {d} (town centre)', { d: kmText(d?.km ?? v.distance_km) })
     : d?.route?.way ? wayStopText(d.route, v) : d?.route ? t('{n} km by road', { n: d.route.km }) : t('{d} away', { d: kmText(v.distance_km) });
   return `<div class="sc-head">
-      <div><p class="sc-chain">${esc(cn(v.chain))}${brand ? ` · ${bdi(brand)}` : ''}${isBest ? ` <em>${t('Cheapest')}</em>` : ''}</p><p class="sc-branch">${bdi(storeName(v))}${v.last_price_ts ? ` · <span class="muted">${pricesFrom(v.last_price_ts)}</span>` : ''}</p></div>
-      ${n ? `<p class="sc-total"><span class="num">${money(v.total)}</span>
+      <div><p class="sc-chain">${esc(branchTitle({...v,brand},v.chain))}${isBest ? ` <em>${t('Cheapest')}</em>` : ''}</p><p class="sc-branch">${bdi(storeName(v))}${v.last_price_ts ? ` · <span class="muted">${pricesFrom(v.last_price_ts)}</span>` : ''}</p></div>
+      ${areaMode() ? `<p class="sc-total"><span class="num">${branchAmount(v)}</span><small>${esc(branchCoverage(v))}</small></p>` : n ? `<p class="sc-total"><span class="num">${money(v.total)}</span>
         <small>${!v.complete ? t('{a} of {n} products here', { a: v.covered, n }) : n === 1 ? t('for your product') : t('all {n} products', { n })}</small></p>` : ''}
     </div>
     <ul class="sc-rows">
@@ -1422,6 +1506,7 @@ let storeSeq = 0;
 async function renderStoreCard(fit) {
   const el = $('#store-card'), v = selStore();
   if (!v || !S.prefs.home || document.body.dataset.view !== 'basket' || planShown()) {
+    ++storeSeq;
     el.hidden = true; el.innerHTML = ''; S.routeGeo = null; fittedTo = null; drawRoute(false); drawPlan(fit); return;
   }
   clearPlanMarks();
@@ -2078,7 +2163,7 @@ async function fillDrive(root = $('#results')) {
 }
 
 // What a chain costs in store, online, delivered — shared by the hero and the rows.
-function facts(c, skipHeadline) {
+function facts(c, skipHeadline, branchOnly = false) {
   const o = c.online, s = c.in_store, out = [], n = nCompared();
   const pv = delivery() ? o : s;
   if (pv?.complete && pv.lines?.length && pv.lines.every(l => l.status === 'ok' && Number.isFinite(l.full) && Number.isFinite(l.cost))) {
@@ -2093,6 +2178,7 @@ function facts(c, skipHeadline) {
   if (pv?.personal_discount) out.push(['הטבת אשראי אישית (לפי הגדרתך)', '−' + money(pv.personal_discount)]);
   if (pv?.possible_extra_saving) out.push(['חיסכון נוסף אפשרי — כפל לא אומת', money(pv.possible_extra_saving), true]);
   if (pv?.possible_product_saving) out.push(['כפל מוצר אפשרי בלבד (לא מצטבר עם הטבת סל)', money(pv.possible_product_saving), true]);
+  if (branchOnly) return out;
   const of = v => v.complete || !n ? '' : ` · ${t('{a} of {n}', { a: v.covered, n })}`;  // a total over only some products says so
   if (s && !(skipHeadline && !delivery())) out.push([t('In store'), money(s.total) + of(s)]);
   if (!o) { out.push(['', t('No online shop in the price files'), true]); return out; }
@@ -2120,7 +2206,7 @@ function lineRow(l) {
   const it = S.cart.items.find(i => i.key === l.key), m = S.meta[l.key] || {}, kg = m.is_weighted;
   const name = `<span dir="auto">${esc(it?.name || m.name || l.key)}</span>`, qty = it?.qty ?? l.qty ?? 1;
   if (l.status === 'missing')
-    return `<tr class="missing"><td class="l-name">${name}<small>${l.candidate_group?groupMissing(l):t('Not sold here')}</small></td><td class="l-cost">${t('Missing')}</td></tr>`;
+    return `<tr class="missing"><td class="l-name">${name}<small>${l.candidate_group?groupMissing(l):areaMode()?brText('אין מחיר מתאים בסניף','No matching price at this branch'):t('Not sold here')}</small></td><td class="l-cost">${t('Missing')}</td></tr>`;
   if (l.status === 'unconfirmed')
     return `<tr class="unconfirmed"><td class="l-name">${name}<small>${unconfText(l)} · ${t('Not counted')}</small>${l.code ? `<small>${shelfLine({ code: l.code })}</small>` : ''}</td>
       <td class="l-cost">${money(l.full ?? l.price * qty)}</td></tr>`;
@@ -2142,7 +2228,7 @@ function ncRow(l) {
   if (l.similar?.length)
     return `<tr><td class="l-name">${name}${it && ProduceQty.inUnits(it) ? `<small>${esc(cartQtyText(it, kg))}</small>` : ''}${l.similar.map(x => `<small>${t('Similar')}: ${bdi(x.name)} ${money(x.price)}${u}</small>`).join('')}</td>
       <td class="l-cost">${it && ProduceQty.inUnits(it) ? estimateMoney(l.similar[0].price * qty) : money(l.similar[0].price * qty)}</td></tr>`;
-  return `<tr class="missing"><td class="l-name">${name}<small>${t('Not sold here')}</small></td><td class="l-cost">—</td></tr>`;
+  return `<tr class="missing"><td class="l-name">${name}<small>${areaMode()?brText('אין מחיר מתאים בסניף','No matching price at this branch'):t('Not sold here')}</small></td><td class="l-cost">—</td></tr>`;
 }
 function linesTable(ls) {
   const counted = ls.filter(l => l.status !== 'not_compared'), nc = ls.filter(l => l.status === 'not_compared');
@@ -2211,7 +2297,7 @@ function row(c, hero) {
       <span class="row-store">${place(v)}</span>
       ${flags ? `<span class="flags">${flags}</span>` : ''}
       <span class="row-total">${n && v.covered ? money(paid(c)) : n ? '—' : ''}</span>
-      <span class="row-delta">${d == null ? '' : d < 0.005 ? t('same') : '+' + money(d)}</span>
+      <span class="row-delta">${d == null ? '' : Math.abs(d) < 0.005 ? t('same') : d < 0 ? '−' + money(-d) : '+' + money(d)}</span>
       ${SVG.chev}
     </summary>
     <div class="row-body"><div class="row-alt">${alt}</div>${linesTable(v.lines)}${personalCandidates(v)}</div>
@@ -2257,6 +2343,21 @@ function estimatedBasketHTML(r) {
   if (!branches.length) return `<section class="estimate-basket">${heading}<p>${t('No branch has an estimate for every item.')}</p></section>`;
   return `<section class="estimate-basket">${heading}<ol>${branches.slice(0, 10).map(b => `<li><span>${esc(cn(b.chain))} · ${bdi(storeName(b))}</span><strong>${estimateMoney(b.estimated_total)}</strong></li>`).join('')}</ol></section>`;
 }
+// The selected branch is independent of the ranking. Its full/partial/estimated lines are never borrowed from a different branch.
+function selectedBranchHTML(b) {
+  const full = b.comparison_status==='full', best = sameBranch(b,areaBranches().find(x=>x.comparison_status==='full'));
+  const title = branchTitle(b,b.chain), name = branchShortName(b,b.chain), reason=branchReason(b);
+  const label=brText('הסניף הנבחר','Selected branch');
+  const details = b.lines.length ? linesTable(b.lines) + personalCandidates(b) : `<p class="note">${esc(reason)}</p><ul class="branch-missing-items">${S.cart.items.map(it=>`<li>${esc(it.name||it.key)} — ${brText('אין מחיר עדכני','No current price')}</li>`).join('')}</ul>`;
+  const breakdown = full ? facts(asChain(b),true,true).map(([k,val,warn])=>warn?`<div>${k?esc(k)+': ':''}${esc(val)}</div>`:`<div class="alt"><span>${esc(k)}</span><strong>${esc(val)}</strong></div>`).join('') : '';
+  return `<article class="winner selected-branch-detail" data-selected-store="${esc(b.chain_id)}:${esc(b.store_id)}">
+    <div class="tag-face"><p class="tag-chain">${esc(title)}${best?` <span class="selected-best">${t('Cheapest')}</span>`:''}</p>
+      <p class="tag-store">${bdi(name)}${b.distance_km!=null?` · ${distOf(b)}`:''}${driveSlot(b)}</p>
+      <p class="tag-total branch-tag-total">${branchAmount(b)}</p><p class="tag-sub">${esc(branchStatus(b))} · ${esc(branchCoverage(b))}</p>
+      ${reason?`<p class="tag-sub">${esc(reason)}</p>`:''}<div class="tag-foot">${breakdown}</div></div>
+    <div class="winner-detail"><div class="detail-head"><h3>${label}</h3><span class="branches">${esc(pricesFrom(b.last_price_ts)||'')}</span></div>${details}
+    <p class="note">${brText('המחירים מתייחסים לסניף זה בלבד. היעדר מחיר אינו הוכחה שהמוצר חסר במלאי.','Prices are for this branch only. Missing prices do not establish stock availability.')}</p></div></article>`;
+}
 function renderResults(loading) {
   const el = $('#results'), st = S.status;
   updateTotals();
@@ -2275,6 +2376,12 @@ function renderResults(loading) {
     return;
   }
   if (loading || !S.result) { el.innerHTML = resultsSkeleton(); return; }
+  if (areaMode()) {
+    const bs=areaBranches(), b=chosenBranch();
+    const groups=['full','estimated','partial','unavailable'].map(status=>{const xs=bs.filter(x=>x.comparison_status===status);return xs.length?`${branchStatus(xs[0])}: ${xs.length}`:'';}).filter(Boolean);
+    el.innerHTML = `<p class="co-sum">${plural(bs.length,'branch')} · ${esc(groups.join(' · '))}</p>` + (b?selectedBranchHTML(b):emptyState(brText('אין סניפים באזור שנבחר','No branches in the selected area'),''));
+    fillDrive(); return;
+  }
   const chains = S.result.chains, n = nCompared();
   if (!chains.length) {
     const r = radius();
@@ -2299,14 +2406,14 @@ function renderResults(loading) {
   const done = chains.filter(full), partial = chains.filter(c => !full(c) && counted(c));
   const none = chains.filter(c => !counted(c));  // nothing counts here (missing, or not confirmed yet): no total
   const sum = `<p class="co-sum">${where} · ${n === 1 ? t('{a} with your product', { a: done.length }) : t('{a} with all {n} products', { a: done.length, n })}</p>`;
-  const hero = done[0] || partial[0];
+  const hero = (pinned() && counted(pinned()) ? pinned() : null) || done[0] || partial[0];
   const noneHTML = none.length ? `<details class="pricier"${hero ? '' : ' open'}><summary>${t('Not counted')} (${none.length})</summary>
       <div class="ranked">${none.map(c => row(c, null)).join('')}</div></details>` : '';
   el.innerHTML = estimatedBasketHTML(S.result) + sum + (hero ? winner(hero) : '')
-    + groupHTML(done.filter(c => c !== hero), hero, t('Next cheapest'), t('More expensive stores'))
+    + groupHTML(done.filter(c => c !== hero), hero, hero===done[0]?t('Next cheapest'):brText('סניפים נוספים','Other stores'), hero===done[0]?t('More expensive stores'):brText('סניפים נוספים','More stores'))
     + (done.length
-      ? (partial.length ? `<details class="pricier"><summary>${t('Missing some products')} (${partial.length})</summary>
-          <div class="ranked">${partial.map(c => row(c, hero)).join('')}</div></details>` : '')
+      ? (partial.some(c=>c!==hero) ? `<details class="pricier"><summary>${t('Missing some products')} (${partial.filter(c=>c!==hero).length})</summary>
+          <div class="ranked">${partial.filter(c=>c!==hero).map(c => row(c, hero)).join('')}</div></details>` : '')
       : groupHTML(partial.filter(c => c !== hero), hero, t('Missing some products'), t('More')))
     + noneHTML + noAreaHTML() + staleHTML();
   fillDrive();

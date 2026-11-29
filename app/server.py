@@ -2028,7 +2028,8 @@ def compare(body: dict = Body(...)):
         p, way = prefs(), None
     items = _items(body.get("items"), MAX_ITEMS)
     _validate_candidates(c, items)
-    res = engine.compare(c, items, p, overrides=overrides(), way=way)
+    res = engine.compare(c, items, p, overrides=overrides(), way=way,
+                         include_all_branches=private_policy.enabled() and bool(p.get("home")))
     for it in res["items"]:
         it["img"] = _img(it["key"])
     return res

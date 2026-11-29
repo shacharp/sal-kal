@@ -45,3 +45,23 @@ The importer automatically stores a single unfinished draft in the current brows
 Only successful cart API completion or explicit confirmed deletion clears the draft. A failed save retains it. Closing is disabled while a save is in flight; if the connection fails after the server has already committed, verify the cart before retrying. Deleting a draft does not delete the independently remembered approved matches. Returning to the pasted text and reparsing requires confirmation if edits already exist.
 
 Unlike the long-term matching memory, this temporary draft contains the full pasted shopping list. It remains local, is not sent to any new endpoint, and is not written to the repository or server database. Clearing browser site data, switching browser profiles/origins, or browser storage limits can prevent recovery. Storage failures are explicitly displayed; the current page retains an in-memory copy when possible. Only one draft is supported; concurrent tabs are not synchronized. Tests exercise close/reopen, fresh-page restoration of serialized browser storage, deletion and save failure/success with a synthetic catalog and storage adapter. Real Windows browser persistence remains an acceptance check.
+
+### RC13.3 — branch comparison consistency
+
+In local in-store mode with a selected shopping area, `/api/compare` also returns
+`all_branches`: the complete eligible physical branch inventory, with branch-specific
+lines, coverage, and a reason when no comparable price exists. The original ranked
+`chains` and `branches` response fields remain available for history and split plans.
+The all-branches list is grouped into complete confirmed, complete estimated,
+partial, and unavailable baskets. Partial totals are not ranked against full baskets;
+missing price data does not establish stock availability. Selecting a branch updates
+its price tag, product rows, and map selection; the cheapest badge remains independent.
+Only branches with valid area membership are included (a polygon still requires an
+exact or manually corrected location). The default local map radius is 15 km when
+no radius is set. The new full branch inventory is local-only and requires a selected
+starting point; delivery ranking is separate.
+
+Regression: `python tests/test_shopping_area.py` and
+`SAL_TEST_CHROMIUM=/usr/bin/chromium python tests/test_branch_comparison_browser.py`.
+The browser test uses actual renderers and simulated branch/map data; live map
+routing and the installed Windows application require acceptance testing.

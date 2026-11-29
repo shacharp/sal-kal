@@ -260,7 +260,7 @@ def ph(seq):
     return ",".join("?" * len(seq))
 
 
-def compare(con, items, prefs=None, now_int=None, overrides=None, way=None):
+def compare(con, items, prefs=None, now_int=None, overrides=None, way=None, include_all_branches=False):
     """way: on my way (commute.corridor) = {(chain, store): (km off the route, km along it)} — the branches along the
     route home -> work are priced instead of those within max_km of home, and the result gets the stop plans."""
     prefs = {**DEFAULT_PREFS, **(prefs or {})}
@@ -339,6 +339,9 @@ def compare(con, items, prefs=None, now_int=None, overrides=None, way=None):
     home = prefs.get("home") or None
     max_km = float(prefs["max_km"]) if home and prefs.get("max_km") else None
     polygon = shopping_area.active(prefs)
+    # Match the local map's default radius when returning the complete area inventory.
+    if include_all_branches and home and max_km is None:
+        max_km = 15
     coords = geo.store_coords(con) if home else {}
     exact = geo.exact_stores(con) if home else set()  # the rest are at their town's point (geo.located)
     own_brand = brands(con, stores)
@@ -359,7 +362,7 @@ def compare(con, items, prefs=None, now_int=None, overrides=None, way=None):
         return sk in way if way is not None else in_range(loc[sk][0])
 
     delivery = delivery_table(con, overrides)
-    physical = {sk for sk, st in stores.items() if _is_physical(st) and near(sk)}
+    physical = {sk for sk, st in stores.items() if (_kind(st) == "shop" if include_all_branches else _is_physical(st)) and near(sk)}
     online_by_chain = defaultdict(list)
     for sk, st in stores.items():
         if _is_online(st):
@@ -735,6 +738,46 @@ def compare(con, items, prefs=None, now_int=None, overrides=None, way=None):
                  "missing": len(e["missing"]), "complete": e["complete"], "last_price_ts": e["last_price_ts"],
                  **({"off_km": e.get("off_km"), "at_km": e.get("at_km")} if way is not None else {})}
                 for e in every]
+    # Keep the existing ranked lists and split-plan inputs unchanged. The local area inventory
+    # is a separate, branch-specific view including shops with no usable basket prices.
+    all_branches = None
+    if include_all_branches and home and not delivery_mode:
+        priced_stores = {(e["chain_id"], e["store_id"]): e for g in by_chain.values() for e in g["store"]}
+        all_branches = []
+        for sk in physical:
+            st = stores[sk]
+            dist, lat, lon = loc[sk]
+            state = branch_review.price_status(st["last_price_ts"], cutoff)
+            e = priced_stores.get(sk)
+            if e is None:
+                e = {**st, "distance_km": round(way[sk][0], 1) if way is not None and sk in way else dist,
+                     "lat": lat, "lon": lon, "precision": ("exact" if sk in exact else "town") if lat is not None else None,
+                     "brand": sub_brand(st.get("sub_chain")), "total": 0, "estimated_total": None,
+                     "covered": 0, "missing": list(keys), "complete": False, "lines": []}
+            lines = e["lines"]
+            priced_count = sum(l["status"] == "ok" or l.get("estimated_cost") is not None for l in lines)
+            estimated_costs = [l["estimated_cost"] for l in lines if l.get("estimated_cost") is not None]
+            if state != "fresh":
+                status, reason = "unavailable", "stale" if state == "stale" else "no_data"
+            elif priced_count == len(keys) and e.get("estimated_total") is not None:
+                status, reason = "estimated", None
+            elif priced_count == len(keys) and e["covered"] == len(keys):
+                status, reason = "full", None
+            elif priced_count:
+                status, reason = "partial", "partial_prices"
+            else:
+                status, reason = "unavailable", "unconfirmed" if any(l["status"] == "unconfirmed" or l.get("candidate_reason") == "unconfirmed" for l in lines) else "no_matching_prices"
+            all_branches.append({**_slim(e), "brand": e.get("brand") or sub_brand(st.get("sub_chain")),
+                                 "chain": chain_name(sk[0], names.get(sk[0])), "lines": lines,
+                                 "comparison_status": status, "reason": reason, "price_status": state,
+                                 "priced_count": priced_count, "total_count": len(keys),
+                                 "partial_estimate": round(e["total"] + sum(estimated_costs), 2) if estimated_costs and status == "partial" else None})
+        def area_order(b):
+            status = b["comparison_status"]
+            d = b["distance_km"] if b["distance_km"] is not None else 1e9
+            score = b["total"] if status == "full" else b["estimated_total"] if status == "estimated" else -b["priced_count"]
+            return ({"full": 0, "estimated": 1, "partial": 2, "unavailable": 3}[status], score, d, b["chain_id"], b["store_id"])
+        all_branches.sort(key=area_order)
     # on my way: the cart spread over 1..5 branches along the route, each product where it's cheapest (app.commute)
     plans = None
     split_unavailable = not delivery_mode and any(personal.profile(prefs, e["chain_id"]).get("rules") and personal.profile(prefs, e["chain_id"]).get("credit") for e in every)
@@ -748,7 +791,8 @@ def compare(con, items, prefs=None, now_int=None, overrides=None, way=None):
             no_area_kept.append(a)
     return {"chains": ranked, "branches": branches, "stale": stale, "n": n, "items": item_info, "prefs": prefs,
             "no_area": no_area_kept, "way": {"plans": plans, **({"personal_split_unavailable": True} if split_unavailable else {})} if way is not None else None,
-            "data_ts": data_ts, "generated": int(time.time())}
+            "data_ts": data_ts, "generated": int(time.time()),
+            **({"all_branches": all_branches} if all_branches is not None else {})}
 
 
 def _within(price, median):

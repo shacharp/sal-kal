@@ -2178,3 +2178,14 @@ input[type="checkbox"]:not([switch]):disabled { opacity: .45; cursor: not-allowe
 #shopping-import .import-pack-plan label { flex:1 1 120px; min-width:0; }
 #shopping-import .import-pack-plan .import-plan-preview { flex-basis:100%; margin:0; }
 #shopping-import .import-quantity[hidden] { display:none; }
+
+/* RC13.3: keep coverage readable even when the branch name needs ellipsis. */
+.ls-sub.branch-sub { grid-column:1 / -1; grid-row:2; display:flex; align-items:baseline; gap:6px; overflow:visible; min-width:0; }
+.ls-location { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ls-coverage { flex:0 0 auto; white-space:nowrap; font-weight:600; }
+.ls-reason { grid-column:1 / -1; grid-row:3; font-size:11px; opacity:.85; white-space:normal; overflow-wrap:anywhere; }
+.ls-name { min-width:0; overflow-wrap:anywhere; }
+.lc-store:has(.branch-sub) .ls-total { grid-row:1; }
+.selected-best { display:inline-block; font-size:12px; margin-inline-start:.35em; }
+.branch-tag-total { font-size:clamp(30px,4vw,64px); line-height:1.05; overflow-wrap:anywhere; }
+.branch-missing-items { font-size:13px; color:var(--muted); }
